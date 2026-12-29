@@ -2560,7 +2560,7 @@ private final class LiveConsole:NSView {
         fade.row([entry("Fade duration / s",c.fadeSecondsField)],78)
         fade.row([colorField("Fade colour",c.fadeColorWell)],52)
         let render=LiveCard("Record / render")
-        render.row([command("Export MP4",c.exportButton,dynamicTitle:{c.exporting ? "Rendering…" : "Export MP4"})],76)
+        render.row([command("Export video…",c.exportButton,dynamicTitle:{c.exporting ? "Rendering…" : "Export video…"})],76)
         render.row([mirroredText(c.exportStatus)],28)
         render.row([mirroredText(c.audioPathLabel)],25)
         render.row([mirroredText(c.captureStatus)],25)
@@ -2809,6 +2809,7 @@ final class Controls: NSObject {
     var exportButton = NSButton()
     var exportStatus = NSTextField(labelWithString: "")
     var exporting = false
+    var exportProgress:Double = 0
     var quitAfterExport = false
     var cancelAndQuit = false
     private var previewWasPaused = false
@@ -3024,6 +3025,11 @@ final class Controls: NSObject {
         self.device = device
         self.host = host
         super.init()
+        let defaults=UserDefaults.standard
+        exportWidth.stringValue=defaults.string(forKey:"Error.Export.width") ?? "1920"
+        exportHeight.stringValue=defaults.string(forKey:"Error.Export.height") ?? "1080"
+        exportFPS.stringValue=defaults.string(forKey:"Error.Export.fps") ?? "60"
+        exportDuration.stringValue=defaults.string(forKey:"Error.Export.duration") ?? "15"
         panel.material = .hudWindow
         panel.blendingMode = .withinWindow
         panel.state = .active
@@ -3105,10 +3111,10 @@ final class Controls: NSObject {
         transitionSlider.isContinuous=true
         panel.addSubview(transitionSlider)
 
-        addLabel("EXPORT MP4",x:20,y: 396,width:110,size:12,bold:true)
+        addLabel("EXPORT VIDEO",x:20,y: 396,width:110,size:12,bold:true)
         resolutionPopup = NSPopUpButton(frame:NSRect(x:133,y:391,width:157,height:26),pullsDown:false)
         resolutionPopup.addItems(withTitles:["RESOLUTION", "8K · 7680×4320", "4K · 3840×2160", "2K · 2560×1440", "HD · 1920×1080", "SD · 720×480", "CUSTOM"])
-        resolutionPopup.selectItem(at:4)
+        syncExportResolutionPreset()
         resolutionPopup.target=self
         resolutionPopup.action=#selector(resolutionPresetChanged(_:))
         panel.addSubview(resolutionPopup)
@@ -3127,7 +3133,7 @@ final class Controls: NSObject {
             field.bezelStyle = .roundedBezel
             panel.addSubview(field)
         }
-        exportButton=NSButton(title:"EXPORT MP4 · FAST…",target:self,action:#selector(exportVideo(_:)))
+        exportButton=NSButton(title:"EXPORT VIDEO…",target:self,action:#selector(exportVideo(_:)))
         exportButton.frame=NSRect(x:20,y: 258,width:270,height:31)
         exportButton.bezelStyle = .rounded
         panel.addSubview(exportButton)
@@ -3894,42 +3900,57 @@ final class Controls: NSObject {
         exportWidth.stringValue=String(sizes[index-1].0)
         exportHeight.stringValue=String(sizes[index-1].1)
     }
+    private func syncExportResolutionPreset() {
+        let sizes:[(Int,Int)]=[(7680,4320),(3840,2160),(2560,1440),(1920,1080),(720,480)]
+        let w=Int(exportWidth.stringValue),h=Int(exportHeight.stringValue)
+        resolutionPopup.selectItem(at:sizes.firstIndex(where:{$0.0==w && $0.1==h}).map{$0+1} ?? 6)
+    }
     @objc func exportVideo(_ sender:NSButton) {
         guard !exporting else {return}
         guard !capturePending else {exportStatus.stringValue="Wait for capture device";return}
         if recorder.active {recorder.pause()}
         let performance=recorder.active ? recorder.project : nil
-        if let p=performance {
-            guard recorder.audioReady else {exportStatus.stringValue="Relink project audio before exporting";return}
-            exportDuration.stringValue=String(format:"%.6f",p.duration)
+        if performance != nil && !recorder.audioReady {
+            exportStatus.stringValue="Relink project audio before exporting";return
         }
         if renderer.cameraEnabled && renderer.capture.frame() == nil {
             exportStatus.stringValue="Waiting for camera frame";return
         }
-        if performance == nil && !renderer.microphoneEnabled && audioCheckbox.state == .on,let url=audioURL {
-            guard let duration=probeDuration(url) else {
-                exportStatus.stringValue="Cannot determine audio duration"
-                NSSound.beep();return
-            }
-            exportDuration.stringValue=String(format:"%.6f",duration)
-        }
+        // Match the whole timeline or soundtrack by default, while allowing
+        // a shorter or longer custom duration without changing the project.
+        let sourceDuration:Double? = performance?.duration ?? (renderer.microphoneEnabled ? nil : audioURL.flatMap{probeDuration($0)})
+        let defaults=UserDefaults.standard
+        let previousEncoding=ExportEncoding(
+            codec:ExportCodec(rawValue:defaults.string(forKey:"Error.Export.codec") ?? "") ?? .automatic,
+            quality:ExportQuality(rawValue:defaults.string(forKey:"Error.Export.quality") ?? "") ?? .balanced,
+            customMbps:defaults.object(forKey:"Error.Export.bitrate") == nil ? 16 : defaults.double(forKey:"Error.Export.bitrate"))
+        let startDuration=performance.map{String(format:"%.6f",$0.duration)} ?? exportDuration.stringValue
+        let dialog=ExportSettingsDialog(width:exportWidth.stringValue,height:exportHeight.stringValue,
+            fps:exportFPS.stringValue,duration:startDuration,
+            matchSource:performance != nil || audioCheckbox.state == .on,sourceDuration:sourceDuration,
+            sourceTitle:performance != nil ? "Full project duration" : "Match audio duration",
+            hasAudio:audioURL != nil || renderer.microphoneEnabled,encoding:previousEncoding)
+        guard let request=dialog.run(project:performance != nil) else {return}
         guard let fadeSeconds=Double(fadeSecondsField.stringValue),
               fadeSeconds.isFinite,fadeSeconds>=0,fadeSeconds<=3600 else {
-            exportStatus.stringValue="Invalid fade duration"
-            NSSound.beep();return
+            let a=NSAlert();a.messageText="Invalid fade duration";a.informativeText="Choose a fade duration between 0 and 3600 seconds in Export controls.";a.runModal();return
         }
-        guard let w=Int(exportWidth.stringValue),let h=Int(exportHeight.stringValue),
-              let fps=Int(exportFPS.stringValue),let duration=Double(exportDuration.stringValue),
-              w>=16,h>=16,w<=8192,h<=8192,w%2==0,h%2==0,
-              fps>=1,fps<=120,duration>0,duration<=3600 else {
-            exportStatus.stringValue="Invalid resolution, FPS or duration"
-            NSSound.beep();return
-        }
-        let save = NSSavePanel()
-        save.allowedContentTypes=[.mpeg4Movie]
-        save.nameFieldStringValue=(performance?.name ?? effects[Int(renderer.mode)].lowercased())+".mp4"
+        let w=request.width,h=request.height,fps=request.fps,duration=request.duration
+        let save=NSSavePanel()
+        save.allowedContentTypes=request.encoding.codec.isProRes ? [.quickTimeMovie] : [.mpeg4Movie]
+        save.nameFieldStringValue=(performance?.name ?? effects[Int(renderer.mode)].lowercased())+"."+request.encoding.codec.fileExtension
         guard save.runModal() == .OK,let url=save.url else {return}
+        exportWidth.stringValue=String(w);exportHeight.stringValue=String(h);exportFPS.stringValue=String(fps)
+        exportDuration.stringValue=String(format:"%.6f",duration);syncExportResolutionPreset()
+        if performance==nil {audioCheckbox.state=request.matchSource ? .on : .off}
+        defaults.set(exportWidth.stringValue,forKey:"Error.Export.width");defaults.set(exportHeight.stringValue,forKey:"Error.Export.height")
+        defaults.set(exportFPS.stringValue,forKey:"Error.Export.fps");defaults.set(exportDuration.stringValue,forKey:"Error.Export.duration")
+        defaults.set(request.encoding.codec.rawValue,forKey:"Error.Export.codec")
+        defaults.set(request.encoding.quality.rawValue,forKey:"Error.Export.quality")
+        defaults.set(request.encoding.customMbps,forKey:"Error.Export.bitrate")
+        exportProgress=0
         exporting=true
+        recorder.refreshExport()
         exportButton.isEnabled=false
         cameraButton.isEnabled=false;microphoneButton.isEnabled=false
         cameraPopup.isEnabled=false;microphonePopup.isEnabled=false
@@ -3955,12 +3976,15 @@ final class Controls: NSObject {
                              geometry:renderer.geometry,postFX:renderer.postFX,capture:live ? renderer.capture : nil,microphone:renderer.microphoneEnabled,
                              width:w,height:h,fps:fps,duration:duration,url:url,audioURL:renderer.microphoneEnabled ? nil : audioURL,
                              fadeSeconds:fadeCheckbox.state == .on ? Float(fadeSeconds) : 0,
-                             fadeColor:fadeColorWell.color,project:performance,
+                             fadeColor:fadeColorWell.color,project:performance,encoding:request.encoding,
                              progress:{[weak self] value in
+                                self?.exportProgress=value
                                 self?.exportStatus.stringValue="\(live ? "Recording" : "Rendering") \(Int(value*100))%"
+                                self?.recorder.refreshExport()
                              },completion:{[weak self] error in
                                 guard let self=self else{return}
                                 self.exporting=false
+                                self.recorder.refreshExport()
                                 if self.quitAfterExport || self.cancelAndQuit {
                                     (NSApp.delegate as? AppDelegate)?.allowTermination = true
                                     NSApp.terminate(nil)
@@ -4139,6 +4163,8 @@ final class PerformanceRecorder:NSObject {
         pause();armed=false;newProjectWithoutPrompt();seek(0);reloadList();ui?.resetSelection()
     }
     var busy:Bool {controls?.exporting==true}
+    var exportPercent:Int {Int((controls?.exportProgress ?? 0)*100)}
+    func refreshExport() {ui?.refresh()}
     private func readProject(_ url:URL)->AutomationProject? {
         guard let size=try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize,size<=80_000_000,
               let data=try? Data(contentsOf:url),let p=try? JSONDecoder().decode(AutomationProject.self,from:data) else {return nil}
@@ -4628,7 +4654,7 @@ private final class RecordingWorkspace:NSView {
             LivePadButton("Import",titleSize:13,onTap:{[weak recorder] _ in recorder?.importProject()}),
             LivePadButton("Export",titleSize:13,onTap:{[weak recorder] _ in recorder?.exportProject()}),
             LivePadButton("Audio",titleSize:13,onTap:{[weak recorder] _ in recorder?.chooseAudio()}),
-            LivePadButton("MP4",titleSize:13,onTap:{[weak recorder] _ in recorder?.exportVideo()})]
+            LivePadButton("Video…",titleSize:13,onTap:{[weak recorder] _ in recorder?.exportVideo()})]
         transport=[
             LivePadButton("|◀",titleSize:13,onTap:{[weak recorder] _ in recorder?.seek(0)}),
             LivePadButton("−5s",titleSize:13,onTap:{[weak recorder] _ in if let r=recorder {r.seek(r.time-5)}}),
@@ -4643,7 +4669,7 @@ private final class RecordingWorkspace:NSView {
             LivePadButton("Delete key",titleSize:13,onTap:{[weak self] _ in self?.deleteKey()}),
             LivePadButton("Clear",titleSize:13,onTap:{[weak self] _ in self?.clearTrack()})]
         for b in projectButtons+transport+editorButtons {addSubview(b)}
-        let hints=["New project","Save project","Delete saved project","Import project JSON","Export project JSON","Choose or relink soundtrack","Render recording to MP4"]
+        let hints=["New project","Save project","Delete saved project","Import project JSON","Export project JSON","Choose or relink soundtrack","Export recording video: settings, codec and quality"]
         for (i,b) in projectButtons.enumerated() {b.toolTip=hints[i]}
         editorButtons[3].toolTip="Clear all keyframes in this track"
         tracks.onSelect={ [weak self] k,id in
@@ -4764,7 +4790,7 @@ private final class RecordingWorkspace:NSView {
         transport[6].present("Loop",selected:r.looping,enabled:!r.busy)
         for (i,b) in transport.enumerated() where i != 2 && i != 5 && i != 6 {b.isEnabled = !r.busy}
         projectButtons[2].isEnabled=projectPopup.indexOfSelectedItem>0 && !r.busy
-        projectButtons[6].isEnabled=r.audioReady && !r.busy
+        projectButtons[6].present(r.busy ? "\(r.exportPercent)%" : "Video…",enabled:r.audioReady && !r.busy)
         for i in [0,1,3,4,5] {projectButtons[i].isEnabled = !r.busy}
         projectPopup.isEnabled = !r.busy
         updateLanes()

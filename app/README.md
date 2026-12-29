@@ -24,7 +24,7 @@ Prerequisites: full Xcode with its command-line tools selected, Python 3.10+, Gi
 
    If GitHub CLI is not authenticated on this Mac, run `gh auth login --hostname github.com` and authenticate locally. Your SSH agent/account must also be able to push to origin.
 
-3. Put **ERROR_MUSIC_VISUALIZER_RELEASE_v0.1.1.zip** into the repository's `updates/` folder (created by configure). Start:
+3. Put **ERROR_MUSIC_VISUALIZER_RELEASE_v0.1.2.zip** into the repository's `updates/` folder (created by configure). Start:
 
    ```zsh
    ./watch-updates.sh
@@ -36,7 +36,7 @@ The watcher won't build on Ubuntu. It performs no web deployment or SSH to the U
 
 ## Upgrading from the failed 0.1.0 build
 
-If Xcode succeeded and the architecture check reported an unknown architecture for the executable path, move the failed 0.1.0 ZIP out of the incoming queue before starting the watcher. Keep the existing watcher, Keychain profile, local settings, logs and failed job. The watcher processes ZIPs in version order and stops at the first failed ZIP. Run the corrected 0.1.1 build with `./watch-updates.sh --once` after placing the new ZIP in `updates/`.
+If Xcode succeeded and the architecture check reported an unknown architecture for the executable path, move the failed 0.1.0 ZIP out of the incoming queue before starting the watcher. Keep the existing watcher, Keychain profile, local settings, logs and failed job. The watcher processes ZIPs in version order and stops at the first failed ZIP. Run the corrected 0.1.2 build with `./watch-updates.sh --once` after placing the new ZIP in `updates/`.
 
 ## Pipeline and safety
 
@@ -66,7 +66,7 @@ Local development app (no notarization, not for distribution):
 ./app/scripts/build-release.sh --development --output "$PWD/dist/development"
 ```
 
-Native MP4 export uses AVFoundation; H.264 through 4096-pixel edges, HEVC at larger sizes. The codec's supported resolution and frame rate depend on your Mac. Unsupported settings return an error rather than silently changing resolution. Audio is encoded to AAC and muxed without re-encoding the rendered video. Audio input formats must be supported by macOS. POC procedural shaders, geometry, FX and automation are retained. Seek-dependent temporal simulation remains approximate as in v34.
+Open Studio and click **Video…** (or use **Export video…** in Live UI). In the export dialog choose a resolution preset or exact width and height, frame rate (1–120 fps), duration (full timeline/audio or custom), and video codec. H.264 and HEVC output MP4; Apple ProRes 422 and 422 HQ output MOV. Automatic uses H.264 through 4096-pixel edges and HEVC for larger dimensions. MP4 quality presets choose a target bitrate scaled to resolution and frame rate, or select custom bitrate in Mb/s. The video-only size estimate excludes audio/container overhead and actual file size varies. ProRes uses codec-managed compression. Actual encoder support depends on the Mac, and unsupported configurations report errors. Audio is encoded to AAC and muxed without re-encoding the rendered video. Rendering begins at timeline zero; custom duration changes the exported clip length without modifying the project. Audio input formats must be supported by macOS. POC procedural shaders, geometry, FX and automation are retained. Seek-dependent temporal simulation remains approximate as in v34.
 
 Native distribution target: macOS 13 or later, universal arm64/x86_64. The application identifier is `com.sylwesterdigital.error`. Settle a different Developer ID identifier **before the first release** if needed, then update the project, manifest builder and watcher together. This release is for direct DMG distribution, not the Mac App Store. Sandbox is not enabled; hardened runtime is enabled with camera/audio-input entitlements.
 
@@ -82,4 +82,4 @@ The generated manifest records all source checksums and executable paths. The ve
 
 ## Distribution status
 
-Version 0.1.1 is the first native conversion of the v34 POC. ZIP validation, shell syntax and isolated Git source transaction tests can be run without macOS. Native Xcode compilation, Metal execution, Developer ID signing, Gatekeeper and actual GitHub publishing require your Mac and account; the watcher will not publish if these validations fail.
+Version 0.1.2 is the first native conversion of the v34 POC. ZIP validation, shell syntax and isolated Git source transaction tests can be run without macOS. Native Xcode compilation, Metal execution, Developer ID signing, Gatekeeper and actual GitHub publishing require your Mac and account; the watcher will not publish if these validations fail.

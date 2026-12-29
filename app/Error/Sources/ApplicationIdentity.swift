@@ -2,8 +2,8 @@ import Foundation
 import AppKit
 
 enum ApplicationIdentity {
-    static let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.1.1"
-    static let build=Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "2"
+    static let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.1.2"
+    static let build=Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "3"
     static let dataDirectory=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Error",isDirectory:true)
     static func migratePOCData() {
         let fm=FileManager.default

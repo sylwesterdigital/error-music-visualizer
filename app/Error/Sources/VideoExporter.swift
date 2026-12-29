@@ -52,7 +52,7 @@ final class VideoExporter {
         try checkCancellation()
         guard session.status == .completed else {throw ExportFailure(message:session.error?.localizedDescription ?? "AVFoundation media export failed")}
     }
-    private static func mergeAudio(videoURL:URL,audioURL:URL,finalURL:URL,scratch:URL) throws {
+    private static func mergeAudio(videoURL:URL,audioURL:URL,finalURL:URL,scratch:URL,fileType:AVFileType) throws {
         try checkCancellation()
         let video=AVURLAsset(url:videoURL)
         let audio=AVURLAsset(url:audioURL)
@@ -81,15 +81,15 @@ final class VideoExporter {
         v.preferredTransform=videoTrack.preferredTransform
         let length=CMTimeMinimum(duration,aacTrack.timeRange.duration)
         try a.insertTimeRange(CMTimeRange(start:aacTrack.timeRange.start,duration:length),of:aacTrack,at:.zero)
-        guard let mux=AVAssetExportSession(asset:composition,presetName:AVAssetExportPresetPassthrough) else {throw ExportFailure(message:"Cannot mux MP4")}
-        try exportAsset(mux,to:finalURL,type:.mp4,range:CMTimeRange(start:.zero,duration:duration))
+        guard let mux=AVAssetExportSession(asset:composition,presetName:AVAssetExportPresetPassthrough) else {throw ExportFailure(message:"Cannot mux video and soundtrack")}
+        try exportAsset(mux,to:finalURL,type:fileType,range:CMTimeRange(start:.zero,duration:duration))
     }
 
     static func render(device:MTLDevice,pipelines:FramePipelines,settings:Params,
                        liquidSettings:LiquidSettings,geometry:GeometrySettings,postFX:PostFXSettings,
                        capture:CaptureSource?,microphone:Bool,width:Int,height:Int,fps:Int,
                        duration:Double,url:URL,audioURL:URL?,fadeSeconds:Float,fadeColor:NSColor,
-                       project:AutomationProject?=nil,progress:@escaping(Double)->Void,
+                       project:AutomationProject?=nil,encoding:ExportEncoding=ExportEncoding(),progress:@escaping(Double)->Void,
                        completion:@escaping(String?)->Void) {
         resetCancellation()
         // NSColor is read on the main thread before the worker starts.
@@ -105,8 +105,10 @@ final class VideoExporter {
             }
             do {
                 try FileManager.default.createDirectory(at:scratch,withIntermediateDirectories:true)
-                let intermediate=scratch.appendingPathComponent("video.mp4")
-                let finalURL=scratch.appendingPathComponent("result.mp4")
+                let fileType=encoding.codec.fileType
+                let ext=encoding.codec.fileExtension
+                let intermediate=scratch.appendingPathComponent("video."+ext)
+                let finalURL=scratch.appendingPathComponent("result."+ext)
                 let microphoneURL=scratch.appendingPathComponent("microphone.caf")
                 guard let queue=device.makeCommandQueue() else {throw ExportFailure(message:"Metal command queue unavailable")}
                 let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:width,height:height,mipmapped:false)
@@ -114,21 +116,12 @@ final class VideoExporter {
                 guard let texture=device.makeTexture(descriptor:desc) else {throw ExportFailure(message:"Cannot allocate export texture")}
                 let frames=FrameRenderer(device:device,pipelines:pipelines)
                 let liveCapture=settings.sourceMode>0.5 || microphone
-                let writer=try AVAssetWriter(outputURL:intermediate,fileType:.mp4)
+                let writer=try AVAssetWriter(outputURL:intermediate,fileType:fileType)
                 writer.shouldOptimizeForNetworkUse=true
-                // Hardware codec capabilities depend on the Mac. Use HEVC for >4K edges.
-                let codec:AVVideoCodecType=max(width,height)>4096 ? .hevc : .h264
-                let rate=Int(min(160_000_000,max(2_000_000,Double(width)*Double(height)*Double(fps)*0.13)))
-                let options:[String:Any]=[
-                    AVVideoCodecKey:codec,AVVideoWidthKey:width,AVVideoHeightKey:height,
-                    AVVideoCompressionPropertiesKey:[
-                        AVVideoAverageBitRateKey:rate,
-                        AVVideoExpectedSourceFrameRateKey:fps,
-                        AVVideoMaxKeyFrameIntervalKey:max(1,fps*2)
-                    ]
-                ]
+                let options=encoding.videoSettings(width:width,height:height,fps:fps)
+                let resolvedCodec=encoding.codec.resolved(width:width,height:height)
                 guard writer.canApply(outputSettings:options,forMediaType:.video) else {
-                    throw ExportFailure(message:"This Mac cannot encode the selected \(width)×\(height), \(fps) FPS setting. Try a lower resolution or frame rate.")
+                    throw ExportFailure(message:"This Mac cannot encode \(resolvedCodec.title) at \(width)×\(height), \(fps) fps with the chosen quality. Choose another codec, resolution, bitrate or frame rate.")
                 }
                 let videoInput=AVAssetWriterInput(mediaType:.video,outputSettings:options)
                 videoInput.expectsMediaDataInRealTime=liveCapture
@@ -140,13 +133,22 @@ final class VideoExporter {
                 let adaptor=AVAssetWriterInputPixelBufferAdaptor(assetWriterInput:videoInput,sourcePixelBufferAttributes:attributes)
                 guard writer.canAdd(videoInput) else {throw ExportFailure(message:"Cannot configure video encoder")}
                 writer.add(videoInput)
-                guard writer.startWriting() else {throw ExportFailure(message:writer.error?.localizedDescription ?? "Cannot start video encoder")}
+                guard writer.startWriting() else {throw ExportFailure(message:writer.error?.localizedDescription ?? "Cannot start \(resolvedCodec.title) encoder with these settings")}
                 writer.startSession(atSourceTime:.zero)
                 defer {if writer.status == .writing {writer.cancelWriting()}}
                 guard let pool=adaptor.pixelBufferPool else {throw ExportFailure(message:"Encoder pixel buffer pool unavailable")}
                 let total=max(1,Int((duration*Double(fps)).rounded()))
                 let liquidSimulation=LiquidSimulation()
                 let analysis=microphone ? nil : audioURL.flatMap{AudioAnalysis(url:$0)}
+                // A custom export duration can extend beyond the linked
+                // soundtrack. The remaining video is silent and audio reactivity
+                // becomes zero rather than holding the final spectrum forever.
+                let audioLength:Double?=audioURL.flatMap{url in
+                    let asset=AVURLAsset(url:url)
+                    guard let track=asset.tracks(withMediaType:.audio).first else {return nil}
+                    let length=CMTimeGetSeconds(track.timeRange.duration)
+                    return length.isFinite && length>0 ? length : nil
+                }
                 var micRecording=false
                 if microphone {
                     guard let capture=capture else {throw ExportFailure(message:"Microphone unavailable")}
@@ -173,7 +175,8 @@ final class VideoExporter {
                             if microphone,let capture=capture {
                                 let a=capture.bands();params.audioVolume=a.0;params.audioBass=a.1;params.audioMid=a.2;params.audioTreble=a.3
                             } else if let analysis=analysis {
-                                let a=analysis.at(targetTime);params.audioVolume=a.0;params.audioBass=a.1;params.audioMid=a.2;params.audioTreble=a.3
+                                let a:(Float,Float,Float,Float)=targetTime >= (audioLength ?? .infinity) ? (0,0,0,0) : analysis.at(targetTime)
+                                params.audioVolume=a.0;params.audioBass=a.1;params.audioMid=a.2;params.audioTreble=a.3
                             }
                             params.aspect=Float(width)/Float(height)
                             if automation==nil {params.mouseActive=0;params.mouseDown=0}
@@ -220,7 +223,7 @@ final class VideoExporter {
                 videoInput.markAsFinished()
                 try finalize(writer)
                 if let soundtrack=microphone ? microphoneURL : audioURL {
-                    try mergeAudio(videoURL:intermediate,audioURL:soundtrack,finalURL:finalURL,scratch:scratch)
+                    try mergeAudio(videoURL:intermediate,audioURL:soundtrack,finalURL:finalURL,scratch:scratch,fileType:fileType)
                 } else {try FileManager.default.moveItem(at:intermediate,to:finalURL)}
                 try checkCancellation()
                 if FileManager.default.fileExists(atPath:url.path) {

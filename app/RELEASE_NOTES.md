@@ -1,6 +1,16 @@
-# Error 0.1.1
+# Error 0.1.2
 
-Native macOS release based on the v34 live Metal visualizer prototype. Build 2 corrects the architecture check that stopped the previous build before signing.
+Native macOS release based on the v34 live Metal visualizer prototype.
+
+## Studio and video export
+- Studio's Video… action and the live Export video… button open the same native settings dialog.
+- Choose exact even dimensions or landscape, portrait and square presets, an integer frame rate (1–120 fps), and full project/audio or custom duration (up to 3600 seconds).
+- Choose automatic MP4, H.264/AVC MP4, H.265/HEVC MP4, or Apple ProRes 422 / 422 HQ MOV. No external encoder is required.
+- MP4 supports Compact, Balanced, High, Maximum and Custom target bitrate (0.25–240 Mb/s). The displayed file size is a rough video-only estimate, excluding audio and container overhead. ProRes uses codec-managed compression and does not imply higher source bit depth or losslessness.
+- Output duration is rounded to the nearest frame (minimum one). Custom exports start at timeline zero and do not mutate the project. A shorter export trims audio; a longer export retains the video and leaves the soundtrack silent after its end.
+- Resolution, FPS and encoder choices are remembered locally. Studio's Video button shows export progress. Unsupported encoder configurations report errors without silently substituting settings.
+
+## Existing functionality
 
 - Nine original procedural effects, live input, 3D geometry, colour and halftone controls, and fourteen GPU post-processing modes.
 - Independent output, performance console and recording timeline, or docked timeline. Window positions and layout preference are remembered.

@@ -2,6 +2,7 @@ import Foundation
 import Metal
 import AppKit
 import AVFoundation
+import CoreMedia
 import Darwin
 
 enum NativeSmokeTest {
@@ -10,6 +11,23 @@ enum NativeSmokeTest {
         defer {try? FileManager.default.removeItem(at:folder)}
         do {
             try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            // Verify requested codec/container combinations and the bitrate
+            // model without requiring optional hardware encoders.
+            let avc=ExportEncoding(codec:.h264,quality:.balanced,customMbps:16)
+            let hevc=ExportEncoding(codec:.hevc,quality:.balanced,customMbps:16)
+            let custom=ExportEncoding(codec:.hevc,quality:.custom,customMbps:12.5)
+            let pro=ExportEncoding(codec:.proResHQ,quality:.custom,customMbps:16)
+            let request=ExportRequest(width:1920,height:1080,fps:30,duration:1.25,matchSource:false,encoding:custom)
+            guard ExportCodec.automatic.resolved(width:7680,height:4320) == .hevc,
+                  ExportCodec.automatic.resolved(width:1920,height:1080) == .h264,
+                  avc.codec.fileType == .mp4,hevc.codec.fileExtension == "mp4",
+                  pro.codec.fileType == .mov,pro.codec.fileExtension == "mov",
+                  pro.videoSettings(width:1920,height:1080,fps:30)[AVVideoCompressionPropertiesKey] == nil,
+                  custom.bitRate(width:1920,height:1080,fps:30) == 12_500_000,
+                  (hevc.bitRate(width:1920,height:1080,fps:60) ?? 0)<(avc.bitRate(width:1920,height:1080,fps:60) ?? 0),
+                  request.frameCount==38,abs(request.actualDuration-38.0/30.0)<0.000001 else {
+                throw NSError(domain:"ErrorSmoke",code:6,userInfo:[NSLocalizedDescriptionKey:"Export settings validation failed"])
+            }
             guard let device=MTLCreateSystemDefaultDevice() else {throw NSError(domain:"ErrorSmoke",code:1,userInfo:[NSLocalizedDescriptionKey:"No Metal device available"])}
             let pipelines=try FramePipelines(device:device,format:.bgra8Unorm)
             let params=Params(time:0,speed:0.1,turbulence:1.4,scale:1.2,aspect:1,mode:8,mouseX:0.5,mouseY:0.5,mouseDown:0,mouseActive:0,nextMode:8,blend:0,fadeSeconds:0,fadeRed:0,fadeGreen:0,fadeBlue:0)
@@ -30,15 +48,19 @@ enum NativeSmokeTest {
             VideoExporter.render(device:device,pipelines:pipelines,settings:params,liquidSettings:LiquidSettings(),
                                  geometry:GeometrySettings(),postFX:PostFXSettings(),capture:nil,microphone:false,
                                  width:128,height:128,fps:20,duration:0.6,url:output,audioURL:audioURL,
-                                 fadeSeconds:0,fadeColor:.black,progress:{_ in},completion:{error in failure=error;finished=true})
+                                 fadeSeconds:0,fadeColor:.black,encoding:avc,progress:{_ in},completion:{error in failure=error;finished=true})
             let deadline=Date().addingTimeInterval(180)
             while !finished && Date()<deadline {_=RunLoop.current.run(mode:.default,before:Date().addingTimeInterval(0.05))}
             if !finished {VideoExporter.cancel();throw NSError(domain:"ErrorSmoke",code:3,userInfo:[NSLocalizedDescriptionKey:"Export smoke test timed out"])}
             if let failure=failure {throw NSError(domain:"ErrorSmoke",code:4,userInfo:[NSLocalizedDescriptionKey:failure])}
             let result=AVURLAsset(url:output)
-            guard !result.tracks(withMediaType:.video).isEmpty,!result.tracks(withMediaType:.audio).isEmpty,
-                  CMTimeGetSeconds(result.duration)>0.4 else {throw NSError(domain:"ErrorSmoke",code:5,userInfo:[NSLocalizedDescriptionKey:"Native export missing expected video or audio"])}
-            print("PASS: Metal pipeline, native MP4 encoder and AAC soundtrack")
+            guard let track=result.tracks(withMediaType:.video).first,!result.tracks(withMediaType:.audio).isEmpty,
+                  abs(track.naturalSize.width-128)<0.1,abs(track.naturalSize.height-128)<0.1,
+                  abs(track.nominalFrameRate-20)<0.1,
+                  abs(CMTimeGetSeconds(result.duration)-0.6)<0.11 else {
+                throw NSError(domain:"ErrorSmoke",code:5,userInfo:[NSLocalizedDescriptionKey:"Native export missing expected video, audio, resolution, FPS or duration"])
+            }
+            print("PASS: Export settings, Metal pipeline, native MP4 encoder and AAC soundtrack")
             return 0
         } catch {
             fputs("SELF-TEST FAILED: \(error.localizedDescription)\n",stderr)
