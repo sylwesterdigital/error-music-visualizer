@@ -1,0 +1,43 @@
+{
+  "build": 2,
+  "bundle_id": "com.sylwesterdigital.error",
+  "executables": [
+    "app/scripts/build-release.sh",
+    "watch-updates.sh"
+  ],
+  "files": {
+    "README.md": "0108d7a54bcfc9f6aba88c78d43d7a79db46b4d6d968bd2f3fc15c1eb13356a2",
+    "app/Error.xcodeproj/project.pbxproj": "1b3afbbf6e842df8b15cb021c87eb700b3486322b280ac1f326148e729be791e",
+    "app/Error.xcodeproj/xcshareddata/xcschemes/Error.xcscheme": "7bf5327c2c5e43e8f6f9aecc7242f5fc93f987418a232ef2f5c9a705f7673c5c",
+    "app/Error/Error.entitlements": "6e87c623c084e7d6e1cdc5343cd11648a256159c8a74f747e7f24beb84abd3c1",
+    "app/Error/Info.plist": "56782bea6d3b7bd40531291f4347fdaccfa3e8f198d9871d49959be055e884d0",
+    "app/Error/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json": "42c17ed36866c46c42da5af9903e025757065854f8a6a84566b5b1a1f8f3becd",
+    "app/Error/Resources/Assets.xcassets/AppIcon.appiconset/icon_128x128.png": "e8e56bd3d801ab3079afe01aedf3081db173315196e6b13fa91fea70047cce88",
+    "app/Error/Resources/Assets.xcassets/AppIcon.appiconset/icon_128x128@2x.png": "f7c906851af1327f742dde0184b2bdd09ee95af15868e18ea87dcf01d4e335b2",
+    "app/Error/Resources/Assets.xcassets/AppIcon.appiconset/icon_16x16.png": "c87075a8a29148b871c1ed622a2bd6e4b71aa878903c7649e167b35b2ec108ae",
+    "app/Error/Resources/Assets.xcassets/AppIcon.appiconset/icon_16x16@2x.png": "17a5a3114aed378311d8af0ce9320020c814e752eb76a38fbd625906c926fd28",
+    "app/Error/Resources/Assets.xcassets/AppIcon.appiconset/icon_256x256.png": "f7c906851af1327f742dde0184b2bdd09ee95af15868e18ea87dcf01d4e335b2",
+    "app/Error/Resources/Assets.xcassets/AppIcon.appiconset/icon_256x256@2x.png": "0ae15f5e457f29810b743e8a92cf3fbf9c466fb899bbf5b7ec0e7dbe8ec1f43a",
+    "app/Error/Resources/Assets.xcassets/AppIcon.appiconset/icon_32x32.png": "17a5a3114aed378311d8af0ce9320020c814e752eb76a38fbd625906c926fd28",
+    "app/Error/Resources/Assets.xcassets/AppIcon.appiconset/icon_32x32@2x.png": "ab867b08369a7299b255ba47ccbef85c267230b4846cd30e1fc337308b8d52a4",
+    "app/Error/Resources/Assets.xcassets/AppIcon.appiconset/icon_512x512.png": "0ae15f5e457f29810b743e8a92cf3fbf9c466fb899bbf5b7ec0e7dbe8ec1f43a",
+    "app/Error/Resources/Assets.xcassets/AppIcon.appiconset/icon_512x512@2x.png": "d24a96aa0d893e82883c04f96928ef3aacfb8aea14ae7a6928c2c18edc9f964e",
+    "app/Error/Resources/Assets.xcassets/Contents.json": "f5fb0e1f3a8142892ed092efb5955c1c2cc537003a89ad7bbdb9dade7fe8985f",
+    "app/Error/Sources/ApplicationIdentity.swift": "d0098a9271a55ffef0b7b74dba8bb6b86efb7592087cca460403356ca3a120ae",
+    "app/Error/Sources/NativeSmokeTest.swift": "14f7635d5c2b7e3019f887802117445bbf8fd0a9d005aa4659eee3643c546dcf",
+    "app/Error/Sources/VideoExporter.swift": "4d49253f881e14de09920c880d99665622e4037205f8323187185aca97cf5a93",
+    "app/Error/Sources/main.swift": "05bec1b64fb5c9906add943ac569d998502724832fc4a82b49da71f912ea9e8e",
+    "app/README.md": "66fac30d9115d8c9b8d9551810561c8d5ac22fdfd676fcd54e8d8fb48ce7e5d1",
+    "app/RELEASE_NOTES.md": "4d1bc73a79a8657d44c7d7338881eab22c83c438ff8a1420622fb047928cd64c",
+    "app/Version.xcconfig": "346a6f8be04ccf0ddaac29b74cbec6cf143ceb6e098a10fdf04ef549aeb7fe89",
+    "app/scripts/build-release.sh": "b5493371bb4c762dc741de1647324f1bf6a5377d1d0b9734cda050d142fe5da1",
+    "app/scripts/package-update.py": "fbf3b5b49cb4758bb0e279c2e0cd4c7d1008fa7b18031996b48d6dd2f1dc0b97",
+    "app/tests/test_release_arch.py": "c6d0cf4cd803554d5936532640b22ca16627e6fec268a39a7727631b5bfc6c84",
+    "app/tests/test_watcher.py": "9ad8033b5decfc261419a7fa990292f5f0458cbc1dfe6e3ddea57607871aa10a",
+    "watch-updates.sh": "4e95ad05241ca675c0fbdfb7ed5e3f211f2c549022f199fb8b80ecda10005dcc"
+  },
+  "format": 1,
+  "product": "Error",
+  "repository": "sylwesterdigital/error-music-visualizer",
+  "version": "0.1.1"
+}

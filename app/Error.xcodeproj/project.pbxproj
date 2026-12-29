@@ -1,0 +1,111 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 56;
+ objects = {
+
+/* Begin PBXBuildFile section */
+ A10000000000000000000001 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001; };
+ A10000000000000000000002 /* VideoExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002; };
+ A10000000000000000000003 /* ApplicationIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003; };
+ A10000000000000000000004 /* NativeSmokeTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004; };
+ A10000000000000000000005 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000005; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+ A20000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+ A20000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoExporter.swift; sourceTree = "<group>"; };
+ A20000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationIdentity.swift; sourceTree = "<group>"; };
+ A20000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSmokeTest.swift; sourceTree = "<group>"; };
+ A20000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+ A20000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+ A20000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Error.entitlements; sourceTree = "<group>"; };
+ A20000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Version.xcconfig; sourceTree = "<group>"; };
+ A20000000000000000000009 /* Error.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Error.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+ A30000000000000000000001 = {isa = PBXGroup; children = (A30000000000000000000002,A20000000000000000000008,A30000000000000000000005); sourceTree = "<group>"; };
+ A30000000000000000000002 = {isa = PBXGroup; path = Error; sourceTree = "<group>"; children = (A30000000000000000000003,A30000000000000000000004,A20000000000000000000006,A20000000000000000000007); };
+ A30000000000000000000003 = {isa = PBXGroup; path = Sources; sourceTree = "<group>"; children = (A20000000000000000000001,A20000000000000000000002,A20000000000000000000003,A20000000000000000000004); };
+ A30000000000000000000004 = {isa = PBXGroup; path = Resources; sourceTree = "<group>"; children = (A20000000000000000000005); };
+ A30000000000000000000005 = {isa = PBXGroup; name = Products; sourceTree = "<group>"; children = (A20000000000000000000009); };
+/* End PBXGroup section */
+
+/* Begin PBXSourcesBuildPhase section */
+ A40000000000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001,A10000000000000000000002,A10000000000000000000003,A10000000000000000000004); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXSourcesBuildPhase section */
+/* Begin PBXResourcesBuildPhase section */
+ A40000000000000000000002 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000005); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXResourcesBuildPhase section */
+/* Begin PBXFrameworksBuildPhase section */
+ A40000000000000000000003 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXNativeTarget section */
+ A50000000000000000000001 /* Error */ = {
+  isa = PBXNativeTarget;
+  buildConfigurationList = A60000000000000000000002;
+  buildPhases = (A40000000000000000000001,A40000000000000000000003,A40000000000000000000002);
+  buildRules = (); dependencies = ();
+  name = Error; productName = Error;
+  productReference = A20000000000000000000009;
+  productType = "com.apple.product-type.application";
+ };
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+ A50000000000000000000002 = {
+  isa = PBXProject;
+  attributes = {LastSwiftUpdateCheck = 1600; LastUpgradeCheck = 1600; TargetAttributes = {A50000000000000000000001 = {CreatedOnToolsVersion = 16.0; }; }; };
+  buildConfigurationList = A60000000000000000000001;
+  compatibilityVersion = "Xcode 14.0";
+  developmentRegion = en;
+  hasScannedForEncodings = 0;
+  knownRegions = (en,Base);
+  mainGroup = A30000000000000000000001;
+  productRefGroup = A30000000000000000000005;
+  projectDirPath = ""; projectRoot = "";
+  targets = (A50000000000000000000001);
+ };
+/* End PBXProject section */
+
+/* Begin XCBuildConfiguration section */
+ A70000000000000000000001 /* Project Debug */ = {isa = XCBuildConfiguration; buildSettings = {
+  SDKROOT = macosx; CLANG_ENABLE_MODULES = YES; SWIFT_VERSION = 5.0;
+  DEBUG_INFORMATION_FORMAT = dwarf; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; ONLY_ACTIVE_ARCH = YES;
+ }; name = Debug; };
+ A70000000000000000000002 /* Project Release */ = {isa = XCBuildConfiguration; buildSettings = {
+  SDKROOT = macosx; CLANG_ENABLE_MODULES = YES; SWIFT_VERSION = 5.0;
+  DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; SWIFT_OPTIMIZATION_LEVEL = "-O";
+  SWIFT_COMPILATION_MODE = wholemodule; ONLY_ACTIVE_ARCH = NO;
+ }; name = Release; };
+ A70000000000000000000003 /* Target Debug */ = {isa = XCBuildConfiguration; baseConfigurationReference=A20000000000000000000008; buildSettings = {
+  PRODUCT_NAME = Error; PRODUCT_MODULE_NAME = ErrorVisualizer;
+  INFOPLIST_FILE = Error/Info.plist; GENERATE_INFOPLIST_FILE = NO;
+  ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+  CODE_SIGN_STYLE = Manual; CODE_SIGN_IDENTITY = "-"; CODE_SIGN_ENTITLEMENTS = Error/Error.entitlements;
+  ENABLE_HARDENED_RUNTIME = YES; ENABLE_APP_SANDBOX = NO;
+  LD_RUNPATH_SEARCH_PATHS = ("$(inherited)","@executable_path/../Frameworks");
+  SWIFT_VERSION = 5.0; SUPPORTED_PLATFORMS = macosx;
+ }; name=Debug; };
+ A70000000000000000000004 /* Target Release */ = {isa = XCBuildConfiguration; baseConfigurationReference=A20000000000000000000008; buildSettings = {
+  PRODUCT_NAME = Error; PRODUCT_MODULE_NAME = ErrorVisualizer;
+  INFOPLIST_FILE = Error/Info.plist; GENERATE_INFOPLIST_FILE = NO;
+  ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+  CODE_SIGN_STYLE = Manual; CODE_SIGN_IDENTITY = "-"; CODE_SIGN_ENTITLEMENTS = Error/Error.entitlements;
+  ENABLE_HARDENED_RUNTIME = YES; ENABLE_APP_SANDBOX = NO;
+  LD_RUNPATH_SEARCH_PATHS = ("$(inherited)","@executable_path/../Frameworks");
+  SWIFT_VERSION = 5.0; SUPPORTED_PLATFORMS = macosx;
+  ONLY_ACTIVE_ARCH = NO;
+ }; name=Release; };
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+ A60000000000000000000001 = {isa = XCConfigurationList; buildConfigurations = (A70000000000000000000001,A70000000000000000000002); defaultConfigurationIsVisible=0; defaultConfigurationName=Release; };
+ A60000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (A70000000000000000000003,A70000000000000000000004); defaultConfigurationIsVisible=0; defaultConfigurationName=Release; };
+/* End XCConfigurationList section */
+ };
+ rootObject = A50000000000000000000002;
+}
