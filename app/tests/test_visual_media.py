@@ -41,7 +41,8 @@ class VisualMediaTests(unittest.TestCase):
         self.assertIn("AVAssetReaderVideoCompositionOutput(videoTracks:[track]",MEDIA)
         self.assertNotIn("mediaType:.audio",MEDIA)
         self.assertIn("audioURL:liveMic ? nil : audioURL",MAIN)
-        self.assertIn("if let soundtrack=microphone ? microphoneURL : audioURL",VIDEO)
+        self.assertIn("if !microphone,let soundtrack=audioURL",VIDEO)
+        self.assertIn("mergeAudio(videoURL:intermediate,audioURL:microphoneURL",VIDEO)
     def test_recording_uses_music_clock_and_closes_on_transport(self):
         self.assertIn("cameraWriter=try CameraTakeWriter(folder:takeFolder,start:t,first:frame)",MAIN)
         self.assertIn("cameraWriter?.append(frame,at:t)",MAIN)

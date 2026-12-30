@@ -30,6 +30,8 @@ class ExportIntegrationTests(unittest.TestCase):
         self.assertIn('encoding.videoSettings(width:width,height:height,fps:fps)',s)
         self.assertIn('AVAssetWriter(outputURL:intermediate,fileType:fileType)',s)
         self.assertIn('finalURL:finalURL,scratch:scratch,fileType:fileType',s)
+        self.assertIn('sourceFormatHint:hint',s)
+        self.assertIn('let intermediate=microphone ? scratch.appendingPathComponent("video."+ext) : finalURL',s)
         self.assertIn('exportAsset(mux,to:finalURL,type:fileType',s)
         self.assertIn('AVAssetExportPresetPassthrough',s)
         self.assertNotIn('outputURL:intermediate,fileType:.mp4',s)

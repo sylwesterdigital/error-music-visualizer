@@ -5,6 +5,7 @@ import AVFoundation
 import CoreVideo
 import CoreMedia
 import AudioToolbox
+import Darwin
 
 // Native video encoder. No external multimedia executable or bundled codec.
 final class VideoExporter {
@@ -18,15 +19,45 @@ final class VideoExporter {
         var errorDescription:String? {message}
     }
     private static func checkCancellation() throws {if isCancelled(){throw ExportFailure(message:"Export cancelled")}}
-    private static func waitForInput(_ input:AVAssetWriterInput,writer:AVAssetWriter) throws {
+    private static func requireFreeSpace(_ directory:URL) throws {
+        if let free=ExportStorageEstimate.available(at:directory),free<ExportStorageEstimate.minimumFree {
+            throw ExportFailure(message:"Disk full: export stopped before exhausting the destination volume.")
+        }
+    }
+    private static func storageFailure(_ error:Error,at directory:URL,estimate:ExportStorageEstimate)->String {
+        var current:NSError?=error as NSError
+        var diskFull=false
+        for _ in 0..<6 {
+            guard let e=current else {break}
+            let message=e.localizedDescription.lowercased()
+            if (e.domain==NSPOSIXErrorDomain && e.code==Int(ENOSPC)) ||
+                (e.domain==NSCocoaErrorDomain && e.code==CocoaError.Code.fileWriteOutOfSpace.rawValue) ||
+                (e.domain==AVFoundationErrorDomain && e.code==AVError.Code.diskFull.rawValue) ||
+                message.contains("disk full") || message.contains("disk is full") ||
+                message.contains("no space left") || message.contains("out of space") ||
+                message.contains("not enough space") || message.contains("insufficient disk space") {
+                diskFull=true;break
+            }
+            current=e.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        guard diskFull else {return error.localizedDescription}
+        let free=ExportStorageEstimate.available(at:directory).map{ExportStorageEstimate.describe($0)} ?? "Unknown"
+        return "Not enough space on the export destination.\nAvailable at failure: " + free +
+            "\nEstimated output: " + ExportStorageEstimate.describe(estimate.finalBytes) +
+            "\nRecommended working space: " + ExportStorageEstimate.describe(estimate.workingBytes) +
+            "\n\nChoose HEVC, a lower bitrate, or another destination drive. Partial export files are discarded."
+    }
+    private static func waitForInput(_ input:AVAssetWriterInput,writer:AVAssetWriter,checkAudio:() throws -> Void={}) throws {
         let deadline=ProcessInfo.processInfo.systemUptime+120
         while !input.isReadyForMoreMediaData {
             try checkCancellation()
-            guard writer.status == .writing else {throw ExportFailure(message:writer.error?.localizedDescription ?? "Video encoder stopped")}
+            try checkAudio()
+            guard writer.status == .writing else {throw writer.error ?? ExportFailure(message:"Video encoder stopped")}
             guard ProcessInfo.processInfo.systemUptime<deadline else {throw ExportFailure(message:"Video encoder did not accept frames. Try a smaller resolution or frame rate.")}
             Thread.sleep(forTimeInterval:0.004)
         }
         try checkCancellation()
+        try checkAudio()
     }
     private static func finalize(_ writer:AVAssetWriter) throws {
         let done=DispatchSemaphore(value:0)
@@ -37,12 +68,12 @@ final class VideoExporter {
             guard ProcessInfo.processInfo.systemUptime<deadline else {writer.cancelWriting();throw ExportFailure(message:"Video writer finalization timed out")}
         }
         try checkCancellation()
-        guard writer.status == .completed else {throw ExportFailure(message:writer.error?.localizedDescription ?? "Video writer did not finish")}
+        guard writer.status == .completed else {throw writer.error ?? ExportFailure(message:"Video writer did not finish")}
     }
     private static func exportAsset(_ session:AVAssetExportSession,to url:URL,type:AVFileType,range:CMTimeRange?=nil,progress:((Double)->Void)?=nil) throws {
         guard session.supportedFileTypes.contains(type) else {throw ExportFailure(message:"The selected media cannot be exported to \(type.rawValue)")}
         session.outputURL=url;session.outputFileType=type
-        session.shouldOptimizeForNetworkUse=true
+        session.shouldOptimizeForNetworkUse=false
         if let range=range {session.timeRange=range}
         let done=DispatchSemaphore(value:0)
         session.exportAsynchronously {done.signal()}
@@ -56,27 +87,111 @@ final class VideoExporter {
             }
         }
         try checkCancellation()
-        guard session.status == .completed else {throw ExportFailure(message:session.error?.localizedDescription ?? "AVFoundation media export failed")}
+        guard session.status == .completed else {throw session.error ?? ExportFailure(message:"AVFoundation media export failed")}
         progress?(1)
     }
-    private static func mergeAudio(videoURL:URL,audioURL:URL,finalURL:URL,scratch:URL,fileType:AVFileType,progress:@escaping(Double)->Void) throws {
+    private static func prepareAAC(audioURL:URL,duration:CMTime,aacURL:URL,progress:((Double)->Void)?=nil) throws {
         try checkCancellation()
-        let video=AVURLAsset(url:videoURL)
         let audio=AVURLAsset(url:audioURL)
-        guard let videoTrack=video.tracks(withMediaType:.video).first else {throw ExportFailure(message:"Rendered video has no video track")}
         guard let sourceAudio=audio.tracks(withMediaType:.audio).first else {throw ExportFailure(message:"The selected file has no readable audio track")}
-        let duration=videoTrack.timeRange.duration
-        let available=sourceAudio.timeRange.duration
-        let audioLength=CMTimeMinimum(duration,available)
+        let audioLength=CMTimeMinimum(duration,sourceAudio.timeRange.duration)
         guard audioLength.isNumeric,CMTimeCompare(audioLength,.zero)>0 else {throw ExportFailure(message:"Audio file is empty")}
-        // Convert only audio to AAC, then mux both compatible compressed streams.
-        // Passthrough preserves the resolution, FPS and quality of the video.
-        let aacURL=scratch.appendingPathComponent("soundtrack.m4a")
+        // A small AAC file normalizes the audio timeline to zero, trims to the
+        // export duration and preserves the existing native AAC encoder.
         let audioOnly=AVMutableComposition()
         guard let target=audioOnly.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid) else {throw ExportFailure(message:"Cannot prepare soundtrack")}
         try target.insertTimeRange(CMTimeRange(start:sourceAudio.timeRange.start,duration:audioLength),of:sourceAudio,at:.zero)
         guard let encode=AVAssetExportSession(asset:audioOnly,presetName:AVAssetExportPresetAppleM4A) else {throw ExportFailure(message:"Cannot create AAC encoder")}
-        try exportAsset(encode,to:aacURL,type:.m4a,progress:{progress(0.92+0.04*$0)})
+        try exportAsset(encode,to:aacURL,type:.m4a,progress:progress)
+    }
+
+    // Staged AAC is passed through, not re-encoded. Audio and video inputs
+    // independently honor writer backpressure so neither can starve the other.
+    private final class SoundtrackWriter {
+        private let reader:AVAssetReader
+        private let output:AVAssetReaderTrackOutput
+        let input:AVAssetWriterInput
+        private let group=DispatchGroup()
+        private let lock=NSLock()
+        private var stopped=false
+        private var failure:Error?
+        init(url:URL,writer:AVAssetWriter) throws {
+            let asset=AVURLAsset(url:url)
+            guard let track=asset.tracks(withMediaType:.audio).first,
+                  let sourceFormat=track.formatDescriptions.first else {throw ExportFailure(message:"AAC staging produced no audio")}
+            // AVAssetTrack.formatDescriptions is an array of CMFormatDescription.
+            let hint=sourceFormat as! CMFormatDescription
+            let aacReader=try AVAssetReader(asset:asset)
+            let aacOutput=AVAssetReaderTrackOutput(track:track,outputSettings:nil)
+            aacOutput.alwaysCopiesSampleData=false
+            guard aacReader.canAdd(aacOutput) else {throw ExportFailure(message:"Cannot read staged AAC samples")}
+            aacReader.add(aacOutput)
+            let aacInput=AVAssetWriterInput(mediaType:.audio,outputSettings:nil,sourceFormatHint:hint)
+            aacInput.expectsMediaDataInRealTime=false
+            guard writer.canAdd(aacInput) else {throw ExportFailure(message:"Cannot attach soundtrack to the output container")}
+            writer.add(aacInput)
+            reader=aacReader;output=aacOutput;input=aacInput
+        }
+        private func shouldStop()->Bool {lock.lock();defer {lock.unlock()};return stopped}
+        func checkFailure() throws {
+            lock.lock();let error=failure;lock.unlock()
+            if let error=error {throw error}
+        }
+        func start(writer:AVAssetWriter) throws {
+            guard reader.startReading() else {throw reader.error ?? ExportFailure(message:"Cannot start soundtrack reader")}
+            group.enter()
+            DispatchQueue.global(qos:.userInitiated).async {
+                defer {
+                    if self.reader.status == .reading {self.reader.cancelReading()}
+                    self.group.leave()
+                }
+                do {
+                    while !self.shouldStop() {
+                        try VideoExporter.checkCancellation()
+                        guard writer.status == .writing else {throw writer.error ?? ExportFailure(message:"Movie writer stopped")}
+                        if !self.input.isReadyForMoreMediaData {
+                            Thread.sleep(forTimeInterval:0.004);continue
+                        }
+                        let appended=try autoreleasepool { () throws->Bool in
+                            guard let sample=self.output.copyNextSampleBuffer() else {return false}
+                            guard self.input.append(sample) else {throw writer.error ?? ExportFailure(message:"Movie writer rejected an AAC sample")}
+                            return true
+                        }
+                        if !appended {
+                            guard self.reader.status == .completed else {throw self.reader.error ?? ExportFailure(message:"Soundtrack reader stopped unexpectedly")}
+                            self.input.markAsFinished()
+                            return
+                        }
+                    }
+                } catch {
+                    self.lock.lock();self.failure=error;self.lock.unlock()
+                    if writer.status == .writing {self.input.markAsFinished()}
+                }
+            }
+        }
+        func finish() throws {
+            let deadline=ProcessInfo.processInfo.systemUptime+180
+            while group.wait(timeout:.now()+0.1) == .timedOut {
+                try VideoExporter.checkCancellation();try checkFailure()
+                guard ProcessInfo.processInfo.systemUptime<deadline else {throw ExportFailure(message:"Soundtrack writing timed out")}
+            }
+            try checkFailure()
+        }
+        func stopAndWait() {
+            lock.lock();stopped=true;lock.unlock()
+            group.wait()
+        }
+    }
+
+    // The live microphone arrives in wall-clock time. It retains the existing
+    // post-capture mux path; linked music does not take this path.
+    private static func mergeAudio(videoURL:URL,audioURL:URL,finalURL:URL,scratch:URL,fileType:AVFileType,progress:@escaping(Double)->Void) throws {
+        try checkCancellation()
+        let video=AVURLAsset(url:videoURL)
+        guard let videoTrack=video.tracks(withMediaType:.video).first else {throw ExportFailure(message:"Rendered video has no video track")}
+        let duration=videoTrack.timeRange.duration
+        let aacURL=scratch.appendingPathComponent("soundtrack.m4a")
+        try prepareAAC(audioURL:audioURL,duration:duration,aacURL:aacURL,progress:{progress(0.92+0.04*$0)})
         let aac=AVURLAsset(url:aacURL)
         guard let aacTrack=aac.tracks(withMediaType:.audio).first else {throw ExportFailure(message:"AAC encoder produced no audio")}
         let composition=AVMutableComposition()
@@ -111,11 +226,23 @@ final class VideoExporter {
                 DispatchQueue.main.async {completion(result)}
             }
             do {
+                try requireFreeSpace(url.deletingLastPathComponent())
                 try FileManager.default.createDirectory(at:scratch,withIntermediateDirectories:true)
                 let fileType=encoding.codec.fileType
                 let ext=encoding.codec.fileExtension
-                let intermediate=scratch.appendingPathComponent("video."+ext)
                 let finalURL=scratch.appendingPathComponent("result."+ext)
+                // Ordinary file-audio exports write directly to the one staged
+                // final movie. Only a live microphone needs a second movie.
+                let intermediate=microphone ? scratch.appendingPathComponent("video."+ext) : finalURL
+                let aacURL=scratch.appendingPathComponent("soundtrack.m4a")
+                let total=max(1,Int((duration*Double(fps)).rounded()))
+                let endTime=CMTime(value:Int64(total),timescale:Int32(fps))
+                if !microphone,let soundtrack=audioURL {
+                    try prepareAAC(audioURL:soundtrack,duration:endTime,aacURL:aacURL,progress:{value in
+                        DispatchQueue.main.async {progress(0.02*value)}
+                    })
+                }
+                try requireFreeSpace(scratch)
                 let microphoneURL=scratch.appendingPathComponent("microphone.caf")
                 guard let queue=device.makeCommandQueue() else {throw ExportFailure(message:"Metal command queue unavailable")}
                 let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:width,height:height,mipmapped:false)
@@ -125,7 +252,7 @@ final class VideoExporter {
                 let liveCapture=project==nil && ((settings.sourceMode>0.5 && visualFile==nil && capture != nil) || microphone)
                 let movieReader=VisualMovieReader(device:device)
                 let writer=try AVAssetWriter(outputURL:intermediate,fileType:fileType)
-                writer.shouldOptimizeForNetworkUse=true
+                writer.shouldOptimizeForNetworkUse=false
                 let options=encoding.videoSettings(width:width,height:height,fps:fps)
                 let resolvedCodec=encoding.codec.resolved(width:width,height:height)
                 guard writer.canApply(outputSettings:options,forMediaType:.video) else {
@@ -141,11 +268,15 @@ final class VideoExporter {
                 let adaptor=AVAssetWriterInputPixelBufferAdaptor(assetWriterInput:videoInput,sourcePixelBufferAttributes:attributes)
                 guard writer.canAdd(videoInput) else {throw ExportFailure(message:"Cannot configure video encoder")}
                 writer.add(videoInput)
-                guard writer.startWriting() else {throw ExportFailure(message:writer.error?.localizedDescription ?? "Cannot start \(resolvedCodec.title) encoder with these settings")}
+                let soundtrack:SoundtrackWriter?
+                if !microphone && audioURL != nil {soundtrack=try SoundtrackWriter(url:aacURL,writer:writer)}
+                else {soundtrack=nil}
+                guard writer.startWriting() else {throw writer.error ?? ExportFailure(message:"Cannot start \(resolvedCodec.title) encoder with these settings")}
                 writer.startSession(atSourceTime:.zero)
                 defer {if writer.status == .writing {writer.cancelWriting()}}
+                defer {soundtrack?.stopAndWait()}
+                try soundtrack?.start(writer:writer)
                 guard let pool=adaptor.pixelBufferPool else {throw ExportFailure(message:"Encoder pixel buffer pool unavailable")}
-                let total=max(1,Int((duration*Double(fps)).rounded()))
                 let liquidSimulation=LiquidSimulation()
                 let analysis=microphone ? nil : audioURL.flatMap{AudioAnalysis(url:$0)}
                 // A custom export duration can extend beyond the linked
@@ -165,15 +296,27 @@ final class VideoExporter {
                 defer {if micRecording {_=capture?.endRecording()}}
                 let liveStart=ProcessInfo.processInfo.systemUptime
                 var previous:CVPixelBuffer?
+                var lastSpaceCheck=ProcessInfo.processInfo.systemUptime
                 for frame in 0..<total {
                     try autoreleasepool {
                         try checkCancellation()
+                        try soundtrack?.checkFailure()
+                        let now=ProcessInfo.processInfo.systemUptime
+                        if now-lastSpaceCheck>=1 {
+                            try requireFreeSpace(scratch);lastSpaceCheck=now
+                        }
                         let targetTime=Double(frame)/Double(fps)
                         if liveCapture {
                             let wait=liveStart+targetTime-ProcessInfo.processInfo.systemUptime
                             if wait>0 {Thread.sleep(forTimeInterval:wait)}
                         }
-                        try waitForInput(videoInput,writer:writer)
+                        try waitForInput(videoInput,writer:writer,checkAudio:{
+                            try soundtrack?.checkFailure()
+                            let checkTime=ProcessInfo.processInfo.systemUptime
+                            if checkTime-lastSpaceCheck>=1 {
+                                try requireFreeSpace(scratch);lastSpaceCheck=checkTime
+                            }
+                        })
                         let late=liveCapture && previous != nil && ProcessInfo.processInfo.systemUptime-liveStart-targetTime>1.5/Double(fps)
                         if !late {
                             guard let command=queue.makeCommandBuffer() else {throw ExportFailure(message:"Cannot create Metal render command")}
@@ -231,11 +374,12 @@ final class VideoExporter {
                             previous=pixel
                         }
                         guard let pixel=previous,adaptor.append(pixel,withPresentationTime:CMTime(value:Int64(frame),timescale:Int32(fps))) else {
-                            throw ExportFailure(message:writer.error?.localizedDescription ?? "Video encoder rejected a frame")
+                            throw writer.error ?? ExportFailure(message:"Video encoder rejected a frame")
                         }
                     }
                     if frame%max(1,fps/2)==0 || frame==total-1 {
-                        let value=0.9*Double(frame+1)/Double(total)
+                        let start:Double=soundtrack == nil ? 0 : 0.02
+                        let value=frame==total-1 ? 0.9 : start+(0.9-start)*Double(frame+1)/Double(total)
                         DispatchQueue.main.async {progress(value)}
                     }
                 }
@@ -244,22 +388,30 @@ final class VideoExporter {
                     let error=capture?.endRecording();micRecording=false
                     if let error=error {throw ExportFailure(message:error)}
                 }
-                writer.endSession(atSourceTime:CMTime(value:Int64(total),timescale:Int32(fps)))
+                // Mark video finished before waiting for the audio input so
+                // audio can drain past the last video frame without backpressure.
                 videoInput.markAsFinished()
+                try soundtrack?.finish()
+                writer.endSession(atSourceTime:endTime)
+                try requireFreeSpace(scratch)
                 try finalize(writer)
                 DispatchQueue.main.async {progress(0.92)}
-                if let soundtrack=microphone ? microphoneURL : audioURL {
-                    try mergeAudio(videoURL:intermediate,audioURL:soundtrack,finalURL:finalURL,scratch:scratch,fileType:fileType,progress:{value in
+                if microphone {
+                    try mergeAudio(videoURL:intermediate,audioURL:microphoneURL,finalURL:finalURL,scratch:scratch,fileType:fileType,progress:{value in
                         DispatchQueue.main.async {progress(value)}
                     })
-                } else {try FileManager.default.moveItem(at:intermediate,to:finalURL)}
+                }
                 DispatchQueue.main.async {progress(0.99)}
                 try checkCancellation()
                 if FileManager.default.fileExists(atPath:url.path) {
                     _=try FileManager.default.replaceItemAt(url,withItemAt:finalURL)
                 } else {try FileManager.default.moveItem(at:finalURL,to:url)}
                 DispatchQueue.main.async {progress(1)}
-            } catch {failure=error.localizedDescription}
+            } catch {
+                let request=ExportRequest(width:width,height:height,fps:fps,duration:duration,matchSource:false,encoding:encoding)
+                let estimate=ExportStorageEstimate(request:request,hasAudio:audioURL != nil || microphone,liveMicrophone:microphone)
+                failure=storageFailure(error,at:url.deletingLastPathComponent(),estimate:estimate)
+            }
         }
     }
 }

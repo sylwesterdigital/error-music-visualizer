@@ -63,7 +63,7 @@ class DetachedExportTests(unittest.TestCase):
             self.assertGreaterEqual(dock,302)
             self.assertGreater(dock-43-(96+32+92+3)-4,0)
     def test_watcher_unchanged_not_reconfigured(self):
-        self.assertIn("CURRENT_PROJECT_VERSION = 7",(SOURCES.parents[1]/"Version.xcconfig").read_text())
+        self.assertIn("CURRENT_PROJECT_VERSION = 8",(SOURCES.parents[1]/"Version.xcconfig").read_text())
 
 if __name__=="__main__":
     unittest.main()

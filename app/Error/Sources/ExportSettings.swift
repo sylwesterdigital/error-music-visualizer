@@ -102,6 +102,49 @@ struct ExportRequest {
     var actualDuration:Double {Double(frameCount)/Double(fps)}
 }
 
+// Target-size estimate, not a guaranteed upper bound. The encoder is VBR.
+struct ExportStorageEstimate {
+    static let minimumFree:Int64=128*1024*1024
+    static let reserve:Double=256*1024*1024
+    let finalBytes:Int64
+    let workingBytes:Int64
+    init(request:ExportRequest,hasAudio:Bool,liveMicrophone:Bool) {
+        let seconds=request.actualDuration
+        let videoRate:Double
+        if let rate=request.encoding.bitRate(width:request.width,height:request.height,fps:request.fps) {
+            videoRate=Double(rate)
+        } else {
+            // Approximate ProRes target data rate relative to 1080p30; actual
+            // intraframe output depends on image content and the encoder.
+            let reference=request.encoding.codec == .proResHQ ? 220_000_000.0 : 147_000_000.0
+            let pixelRate=Double(request.width)*Double(request.height)*Double(request.fps)
+            videoRate=reference*pixelRate/62_208_000.0
+        }
+        let video=videoRate*seconds/8
+        let audio=hasAudio ? 320_000.0*seconds/8 : 0
+        let result=(video+audio)*1.015
+        finalBytes=Int64(result.rounded(.up))
+        // Linked audio needs only a small AAC staging file. Live microphone
+        // capture still needs the PCM recording and a second movie for muxing.
+        let temporary=liveMicrophone ? video+seconds*384_000+audio : audio
+        workingBytes=Int64(((result+temporary)*1.20+Self.reserve).rounded(.up))
+    }
+    static func describe(_ bytes:Int64)->String {
+        ByteCountFormatter.string(fromByteCount:max(0,bytes),countStyle:.file)
+    }
+    static func available(at directory:URL)->Int64? {
+        // Check the actual destination volume (including removable disks),
+        // not the system disk or the potentially purgeable Storage display.
+        if let info=try? FileManager.default.attributesOfFileSystem(forPath:directory.path),
+           let free=info[.systemFreeSize] as? NSNumber {
+            return max(0,free.int64Value)
+        }
+        if let values=try? directory.resourceValues(forKeys:[.volumeAvailableCapacityKey]),
+           let free=values.volumeAvailableCapacity {return max(0,Int64(free))}
+        return nil
+    }
+}
+
 private final class ExportSettingsContent:NSView {
     override var isFlipped:Bool {true}
 }
@@ -111,6 +154,7 @@ private final class ExportSettingsContent:NSView {
 final class ExportSettingsDialog:NSObject,NSTextFieldDelegate {
     private let sourceDuration:Double?
     private let hasAudio:Bool
+    private let liveMicrophone:Bool
     private let widthField=NSTextField(string:"1920")
     private let heightField=NSTextField(string:"1080")
     private let fpsField=NSTextField(string:"60")
@@ -140,9 +184,9 @@ final class ExportSettingsDialog:NSObject,NSTextFieldDelegate {
     private let fpsValues=[0,24,25,30,48,50,60,90,120]
 
     init(width:String,height:String,fps:String,duration:String,matchSource:Bool,
-         sourceDuration:Double?,sourceTitle:String,hasAudio:Bool,encoding:ExportEncoding) {
+         sourceDuration:Double?,sourceTitle:String,hasAudio:Bool,liveMicrophone:Bool=false,encoding:ExportEncoding) {
         self.sourceDuration=sourceDuration
-        self.hasAudio=hasAudio
+        self.hasAudio=hasAudio;self.liveMicrophone=liveMicrophone
         self.manualDuration=duration
         self.manualBitrate=String(format:"%.3f",encoding.customMbps)
         super.init()
@@ -249,13 +293,13 @@ final class ExportSettingsDialog:NSObject,NSTextFieldDelegate {
         let shape="\(r.width) × \(r.height) · \(r.fps) fps · \(r.frameCount) frames · "+timing
         if let bits=r.encoding.bitRate(width:r.width,height:r.height,fps:r.fps) {
             if selectedQuality != .custom {bitrateField.stringValue=String(format:"%.2f",Double(bits)/1_000_000)}
-            let size=Double(bits)*r.actualDuration/8
-            let estimate=ByteCountFormatter.string(fromByteCount:Int64(size),countStyle:.file)
-            summary.stringValue=shape+"\n\(actual.title) · ≈ \(estimate) video"+(hasAudio ? " + audio" : "")
         } else {
             bitrateField.stringValue="Automatic"
-            summary.stringValue=shape+"\n"+actual.title+" · codec-managed bitrate"
         }
+        let storage=ExportStorageEstimate(request:r,hasAudio:hasAudio,liveMicrophone:liveMicrophone)
+        let size=ExportStorageEstimate.describe(storage.finalBytes)
+        let disk=ExportStorageEstimate.describe(storage.workingBytes)
+        summary.stringValue=shape+"\n"+actual.title+" · ≈ "+size+" output\nRecommended free space: "+disk
     }
 
     func run(project:Bool)->ExportRequest? {
@@ -264,7 +308,7 @@ final class ExportSettingsDialog:NSObject,NSTextFieldDelegate {
         alert.informativeText=project ? "Render the recorded timeline and its soundtrack from the beginning." : "Choose the format and render settings for your video."
         continueButton=alert.addButton(withTitle:"Continue…")
         alert.addButton(withTitle:"Cancel")
-        let content=ExportSettingsContent(frame:NSRect(x:0,y:0,width:476,height:376))
+        let content=ExportSettingsContent(frame:NSRect(x:0,y:0,width:476,height:394))
         func put(_ view:NSView,_ x:CGFloat,_ y:CGFloat,_ w:CGFloat,_ h:CGFloat) {
             view.frame=NSRect(x:x,y:y,width:w,height:h);content.addSubview(view)
         }
@@ -288,10 +332,10 @@ final class ExportSettingsDialog:NSObject,NSTextFieldDelegate {
         codecHelp.lineBreakMode = .byWordWrapping;codecHelp.maximumNumberOfLines=2
         put(codecHelp,0,276,476,27)
         summary.font=NSFont.monospacedDigitSystemFont(ofSize:12,weight:.medium)
-        summary.lineBreakMode = .byWordWrapping;summary.maximumNumberOfLines=2
-        put(summary,0,309,476,35)
+        summary.lineBreakMode = .byWordWrapping;summary.maximumNumberOfLines=3
+        put(summary,0,309,476,54)
         validation.font=NSFont.systemFont(ofSize:11,weight:.medium);validation.textColor = .systemRed
-        validation.lineBreakMode = .byWordWrapping;put(validation,0,349,476,24)
+        validation.lineBreakMode = .byWordWrapping;put(validation,0,365,476,24)
         alert.accessoryView=content
         refresh()
         guard alert.runModal() == .alertFirstButtonReturn else {return nil}

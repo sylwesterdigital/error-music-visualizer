@@ -4174,6 +4174,7 @@ final class Controls: NSObject {
         if performance != nil && !recorder.audioReady {
             exportStatus.stringValue="Relink project audio before exporting";return
         }
+        let liveMic=performance==nil && renderer.microphoneEnabled
         let liveCamera=performance==nil && renderer.visualKind==2 && renderer.cameraEnabled
         let linkedMovie=performance==nil && renderer.visualKind==1 ? renderer.visualFileURL : nil
         if liveCamera && renderer.capture.frame() == nil {
@@ -4203,7 +4204,7 @@ final class Controls: NSObject {
             fps:exportFPS.stringValue,duration:startDuration,
             matchSource:performance != nil || audioCheckbox.state == .on,sourceDuration:sourceDuration,
             sourceTitle:performance != nil ? "Full project duration" : "Match audio duration",
-            hasAudio:audioURL != nil || renderer.microphoneEnabled,encoding:previousEncoding)
+            hasAudio:audioURL != nil || liveMic,liveMicrophone:liveMic,encoding:previousEncoding)
         guard let request=dialog.run(project:performance != nil) else {return}
         guard let fadeSeconds=Double(fadeSecondsField.stringValue),
               fadeSeconds.isFinite,fadeSeconds>=0,fadeSeconds<=3600 else {
@@ -4220,6 +4221,18 @@ final class Controls: NSObject {
         if let path=audioURL?.path {usedPaths.append(path)}
         if usedPaths.contains(where:{URL(fileURLWithPath:$0).resolvingSymlinksInPath().standardizedFileURL==url.resolvingSymlinksInPath().standardizedFileURL}) {
             captureAlert("Choose an output filename different from the source media.");return
+        }
+        let storage=ExportStorageEstimate(request:request,hasAudio:audioURL != nil || liveMic,liveMicrophone:liveMic)
+        let destination=url.deletingLastPathComponent()
+        if let free=ExportStorageEstimate.available(at:destination),free<storage.workingBytes {
+            let alert=NSAlert();alert.alertStyle = .warning
+            alert.messageText="Low export disk space"
+            alert.informativeText="Available on the selected destination: \(ExportStorageEstimate.describe(free)).\nEstimated output: \(ExportStorageEstimate.describe(storage.finalBytes)). Recommended working space: \(ExportStorageEstimate.describe(storage.workingBytes)).\n\nUse HEVC, a lower bitrate, smaller resolution or another disk. Estimates vary with the image content."
+            alert.addButton(withTitle:"Cancel")
+            if free>=ExportStorageEstimate.minimumFree {alert.addButton(withTitle:"Export Anyway")}
+            guard alert.runModal() == .alertSecondButtonReturn,free>=ExportStorageEstimate.minimumFree else {
+                exportStatus.stringValue="Export not started · low disk space";return
+            }
         }
         exportWidth.stringValue=String(w);exportHeight.stringValue=String(h);exportFPS.stringValue=String(fps)
         exportDuration.stringValue=String(format:"%.6f",duration);syncExportResolutionPreset()
@@ -4240,7 +4253,6 @@ final class Controls: NSObject {
             previewWasPaused = preview.isPaused
             preview.isPaused = true
         }
-        let liveMic=performance==nil && renderer.microphoneEnabled
         let live=liveCamera || liveMic
         exportStatus.stringValue=live ? "Recording live · preview paused" : "Rendering 0% · preview paused"
         publishExportActivity(ExportActivity(phase:live ? .recording : .rendering,fileName:url.lastPathComponent,fraction:0))

@@ -37,6 +37,14 @@ enum NativeSmokeTest {
                   request.frameCount==38,abs(request.actualDuration-38.0/30.0)<0.000001 else {
                 throw NSError(domain:"ErrorSmoke",code:6,userInfo:[NSLocalizedDescriptionKey:"Export settings validation failed"])
             }
+            let diskRequest=ExportRequest(width:2160,height:3840,fps:60,duration:221.207,matchSource:true,encoding:ExportEncoding(codec:.h264,quality:.maximum,customMbps:16))
+            let directSpace=ExportStorageEstimate(request:diskRequest,hasAudio:true,liveMicrophone:false)
+            let micSpace=ExportStorageEstimate(request:diskRequest,hasAudio:true,liveMicrophone:true)
+            guard directSpace.finalBytes>5_000_000_000,directSpace.workingBytes<micSpace.workingBytes,
+                  directSpace.workingBytes>directSpace.finalBytes,
+                  ExportStorageEstimate.available(at:folder) != nil else {
+                throw NSError(domain:"ErrorSmoke",code:9,userInfo:[NSLocalizedDescriptionKey:"Storage estimates failed"])
+            }
             guard let device=MTLCreateSystemDefaultDevice() else {throw NSError(domain:"ErrorSmoke",code:1,userInfo:[NSLocalizedDescriptionKey:"No Metal device available"])}
             let pipelines=try FramePipelines(device:device,format:.bgra8Unorm)
             let params=Params(time:0,speed:0.1,turbulence:1.4,scale:1.2,aspect:1,mode:8,mouseX:0.5,mouseY:0.5,mouseDown:0,mouseActive:0,nextMode:8,blend:0,fadeSeconds:0,fadeRed:0,fadeGreen:0,fadeBlue:0)
@@ -66,7 +74,7 @@ enum NativeSmokeTest {
             guard exportProgress.last==1,
                   exportProgress.contains(where:{abs($0-0.9)<0.000001}),
                   exportProgress.contains(where:{abs($0-0.92)<0.000001}),
-                  exportProgress.contains(where:{abs($0-0.96)<0.000001}),
+                  exportProgress.contains(where:{abs($0-0.02)<0.000001}),
                   exportProgress.contains(where:{abs($0-0.99)<0.000001}),
                   zip(exportProgress,exportProgress.dropFirst()).allSatisfy({pair in pair.0<=pair.1+0.000001}),
                   !ExportActivity(phase:.saved,fileName:"smoke.mp4",fraction:1).active,
@@ -74,13 +82,16 @@ enum NativeSmokeTest {
                 throw NSError(domain:"ErrorSmoke",code:8,userInfo:[NSLocalizedDescriptionKey:"Export progress lifecycle failed"])
             }
             let result=AVURLAsset(url:output)
-            guard let track=result.tracks(withMediaType:.video).first,!result.tracks(withMediaType:.audio).isEmpty,
+            guard let track=result.tracks(withMediaType:.video).first,
+                  let soundtrack=result.tracks(withMediaType:.audio).first,
+                  abs(CMTimeGetSeconds(soundtrack.timeRange.duration)-0.6)<0.11,
+                  abs(CMTimeGetSeconds(soundtrack.timeRange.start))<0.11,
                   abs(track.naturalSize.width-128)<0.1,abs(track.naturalSize.height-128)<0.1,
                   abs(track.nominalFrameRate-20)<0.1,
                   abs(CMTimeGetSeconds(result.duration)-0.6)<0.11 else {
                 throw NSError(domain:"ErrorSmoke",code:5,userInfo:[NSLocalizedDescriptionKey:"Native export missing expected video, audio, resolution, FPS or duration"])
             }
-            print("PASS: Export settings, Metal pipeline, native MP4 encoder and AAC soundtrack")
+            print("PASS: Storage estimates, single-movie Metal/MP4 export and AAC soundtrack")
             // Use the tiny rendered fixture as synthetic camera pixels. No
             // camera permission, network, or copyrighted music is involved.
             let decoder=VisualMovieReader(device:device)

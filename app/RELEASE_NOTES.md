@@ -1,12 +1,19 @@
-# Error 0.1.6
+# Error 0.1.7
 
-Detached export progress and improved live transport controls.
+Lower disk usage for music visualizer exports.
+
+## Disk-efficient video export
+- Linked soundtracks are prepared as a small AAC file and appended to the same native writer as rendered video. No full-size video-only copy is created and no second video mux is needed.
+- Check free space on the actual selected destination volume. The export dialog estimates both final size and working storage, including ProRes estimates.
+- Low-space warning before rendering, periodic free-space checks, and specific disk-full diagnostics. Existing output is preserved until success; incomplete staging files are removed.
+- Live microphone export retains its separate capture-and-mux path, with its higher working-space estimate. Network fast-start output relocation is disabled for local movie exports.
+- Video resolution, codec and bitrate remain user-selected; no automatic quality reduction.
 
 ## Live UI and Studio
 
 - Fixed export progress strip across every Live UI tab, independent of the paused Metal preview.
 - Matching progress strip in the floating timeline; docked timeline shares the Live UI header. Shows filename, percent, rendering/recording/finalizing phase and a dismissible success or failure result.
-- AAC encoding and final mux progress continue beyond the frame-render phase; 100% is published only after the output is committed to disk.
+- Progress includes AAC preparation and writer finalization (or post-capture microphone mux); 100% is published only after the output is committed to disk.
 - Larger green Play/Pause and red Record/Armed/Recording controls in Studio with clear text, icons and distinct active states. Prominent playback buttons in the Perform and Inputs panels.
 - Existing project, webcam, visual-file, preset, export and update workflows are preserved.
 
@@ -42,7 +49,7 @@ Detached export progress and improved live transport controls.
 - Studio's Video… action and the live Export video… button open the same native settings dialog.
 - Choose exact even dimensions or landscape, portrait and square presets, an integer frame rate (1–120 fps), and full project/audio or custom duration (up to 3600 seconds).
 - Choose automatic MP4, H.264/AVC MP4, H.265/HEVC MP4, or Apple ProRes 422 / 422 HQ MOV. No external encoder is required.
-- MP4 supports Compact, Balanced, High, Maximum and Custom target bitrate (0.25–240 Mb/s). The displayed file size is a rough video-only estimate, excluding audio and container overhead. ProRes uses codec-managed compression and does not imply higher source bit depth or losslessness.
+- MP4 supports Compact, Balanced, High, Maximum and Custom target bitrate (0.25–240 Mb/s). The displayed file size and working-space requirement are rough estimates including audio, container overhead and a safety margin. ProRes uses codec-managed compression and does not imply higher source bit depth or losslessness.
 - Output duration is rounded to the nearest frame (minimum one). Custom exports start at timeline zero and do not mutate the project. A shorter export trims audio; a longer export retains the video and leaves the soundtrack silent after its end.
 - Resolution, FPS and encoder choices are remembered locally. Studio's Video button shows export progress. Unsupported encoder configurations report errors without silently substituting settings.
 
