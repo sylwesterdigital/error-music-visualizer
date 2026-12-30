@@ -24,7 +24,7 @@ Prerequisites: full Xcode with its command-line tools selected, Python 3.10+, Gi
 
    If GitHub CLI is not authenticated on this Mac, run `gh auth login --hostname github.com` and authenticate locally. Your SSH agent/account must also be able to push to origin.
 
-3. Put **ERROR_MUSIC_VISUALIZER_RELEASE_v0.1.4.zip** into the repository's `updates/` folder (created by configure). Start:
+3. Put **ERROR_MUSIC_VISUALIZER_RELEASE_v0.1.5.zip** into the repository's `updates/` folder (created by configure). Start:
 
    ```zsh
    ./watch-updates.sh
@@ -36,7 +36,7 @@ The watcher won't build on Ubuntu. It performs no web deployment or SSH to the U
 
 ## Upgrading the release watcher from 1.0.0
 
-Stop the old watcher and replace the root script with the standalone watcher 1.1.0 supplied with the 0.1.4 ZIP. Keep your existing .error-release directory and signing/notary configuration. The script in the root must match the script in the incoming ZIP. If an older failed ZIP is still in updates, resolve or move it out of the queue before adding the new release. Start the updated watcher with:
+Stop the old watcher and replace the root script with the standalone watcher 1.1.0 supplied with the 0.1.5 ZIP. Keep your existing .error-release directory and signing/notary configuration. The script in the root must match the script in the incoming ZIP. If an older failed ZIP is still in updates, resolve or move it out of the queue before adding the new release. Start the updated watcher with:
 
 ```zsh
 chmod +x watch-updates.sh
@@ -49,7 +49,7 @@ The distribution build embeds the official pinned Sparkle 2.11.1 universal frame
 
 The public appcast lives at https://github.com/sylwesterdigital/error-music-visualizer/releases/latest/download/appcast.xml. This requires public releases; the watcher refuses a private repository rather than changing its visibility or embedding GitHub credentials. Every Sparkle-enabled release uploads an immutable versioned update ZIP, a signed appcast with embedded notes, public signing metadata and eligible delta archives along with the DMG and checksum. From the second Sparkle release onward, the exact preceding published ZIP is retrieved and verified for delta generation. Sparkle can fall back to a full update when no suitable delta exists. The feed is verified by Sparkle's signing tool before publication and checked at the public latest URL after publication. Do not manually edit or overwrite a signed feed or publish an unrelated release as latest.
 
-Install the 0.1.4 DMG once to make the updater available. Thereafter use Error → Check for Updates… or automatic checks (six-hour default). Install/relaunch requires approval and is postponed while the app is busy. Keep a saved project before installing updates. Debug and ad-hoc development builds intentionally omit Sparkle.
+Install the 0.1.5 DMG once to make the updater available. Thereafter use Error → Check for Updates… or automatic checks (six-hour default). Install/relaunch requires approval and is postponed while the app is busy. Keep a saved project before installing updates. Debug and ad-hoc development builds intentionally omit Sparkle.
 
 See [Sparkle distribution and signing](https://sparkle-project.org/documentation/) and [publishing updates](https://sparkle-project.org/documentation/publishing/).
 
@@ -70,6 +70,16 @@ The watcher stores logs, per-version staging, notarization responses, transactio
 ```
 
 Stop the foreground watcher or remove the LaunchAgent before running a retry in another process. A retry resumes the same transaction: it will not overwrite a published release or force-push. If GitHub reports a branch or tag conflict, inspect and resolve it manually. A failed Git commit may leave the validated release staged in the working tree; the journal allows the same ZIP to resume. Always keep the failed ZIP and job directory until resolution. For notarization errors see the job's `artifacts/build.log` and `notary-*.json.details.json`. No credentials are included in releases.
+
+## Studio visual sources
+
+Open Studio with the camera already active or enable it through Perform / Inputs. If the microphone was active, Studio stops the separate microphone session and uses the linked music. Select Procedural only, Video file or Webcam / takes in the visual-source selector. **Source** opens a movie picker from the timeline; the input tab also provides this picker. A project uses one linked movie file (relinking replaces the visual file across its source-file intervals). Video file playback is synchronized to project time, loops by default, and with loop disabled holds the last frame. Source video audio is never mixed into the music.
+
+Source, warp, shader overlay, warp amount, mirror, visual blend and file looping are automation lanes. Normal and warped footage blend with the procedural effect using Visual blend. Overlay is a screen composite of the organic shader over either normal or warped footage. All sources pass through the same colour, geometry, halftone and post-FX pipeline. The original procedural field is unchanged.
+
+Start camera, select Webcam / takes, arm and play the loaded music to capture a raw camera take (H.264 MOV, up to approximately 30 fps, source camera resolution). Pause, disarm, switch source, stop playback or loop to finalize the current take. During unarmed playback and export, saved camera takes are decoded by timeline timestamp; the latest take wins at overlapping positions. Camera-source intervals without a captured take render procedurally. Paused webcam audition does not record. Recording a fresh armed pass while the camera is enabled creates a new take. Turn off the webcam to edit shaders over existing footage without making a new take. The timeline shows linked-video intervals, recorded camera takes and the in-progress take. The camera takes are retained under the application's Application Support/Error/Video Takes directory. Project JSON contains paths and time ranges; keep or copy the media separately. No automatic deletion of shared media or camera permissions on project load.
+
+Movie decoding uses AVAssetReader with a latest-request worker for preview and a separate timestamp-driven reader for offline export. Rotated movie tracks use a video composition. The Mac-native release smoke test renders a tiny synthetic video, decodes it, creates a raw camera take without hardware or permission, round-trips project JSON, and exports a project with the source switches and linked soundtrack. Real camera capture, performance and the camera device UI require validation on a Mac.
 
 ## Xcode and development builds
 
@@ -97,4 +107,4 @@ The generated manifest records all source checksums and executable paths. The ve
 
 ## Distribution status
 
-Version 0.1.4 adds Sparkle to the native application and keeps the v0.1.2 export controls. The first real upgrade requires a subsequent published release. ZIP validation, shell syntax and isolated Git source transaction tests can be run without macOS. Native Xcode compilation, Metal execution, Developer ID signing, Gatekeeper and actual GitHub publishing require your Mac and account; the watcher will not publish if these validations fail.
+Version 0.1.5 adds music-synchronized visual sources to Studio, retains the Sparkle distribution pipeline and keeps the export controls. The first real upgrade requires a subsequent published release. ZIP validation, shell syntax and isolated Git source transaction tests can be run without macOS. Native Xcode compilation, Metal execution, Developer ID signing, Gatekeeper and actual GitHub publishing require your Mac and account; the watcher will not publish if these validations fail.

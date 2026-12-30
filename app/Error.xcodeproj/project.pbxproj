@@ -12,6 +12,7 @@
  A10000000000000000000004 /* NativeSmokeTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004; };
  A10000000000000000000005 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000005; };
  A10000000000000000000006 /* ExportSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000A; };
+ A10000000000000000000007 /* VisualMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000B; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -25,18 +26,19 @@
  A20000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Version.xcconfig; sourceTree = "<group>"; };
  A20000000000000000000009 /* Error.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Error.app; sourceTree = BUILT_PRODUCTS_DIR; };
  A2000000000000000000000A = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportSettings.swift; sourceTree = "<group>"; };
+ A2000000000000000000000B = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisualMedia.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
  A30000000000000000000001 = {isa = PBXGroup; children = (A30000000000000000000002,A20000000000000000000008,A30000000000000000000005); sourceTree = "<group>"; };
  A30000000000000000000002 = {isa = PBXGroup; path = Error; sourceTree = "<group>"; children = (A30000000000000000000003,A30000000000000000000004,A20000000000000000000006,A20000000000000000000007); };
- A30000000000000000000003 = {isa = PBXGroup; path = Sources; sourceTree = "<group>"; children = (A20000000000000000000001,A20000000000000000000002,A20000000000000000000003,A20000000000000000000004,A2000000000000000000000A); };
+ A30000000000000000000003 = {isa = PBXGroup; path = Sources; sourceTree = "<group>"; children = (A20000000000000000000001,A20000000000000000000002,A20000000000000000000003,A20000000000000000000004,A2000000000000000000000A,A2000000000000000000000B); };
  A30000000000000000000004 = {isa = PBXGroup; path = Resources; sourceTree = "<group>"; children = (A20000000000000000000005); };
  A30000000000000000000005 = {isa = PBXGroup; name = Products; sourceTree = "<group>"; children = (A20000000000000000000009); };
 /* End PBXGroup section */
 
 /* Begin PBXSourcesBuildPhase section */
- A40000000000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001,A10000000000000000000002,A10000000000000000000003,A10000000000000000000004,A10000000000000000000006); runOnlyForDeploymentPostprocessing = 0; };
+ A40000000000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001,A10000000000000000000002,A10000000000000000000003,A10000000000000000000004,A10000000000000000000006,A10000000000000000000007); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 /* Begin PBXResourcesBuildPhase section */
  A40000000000000000000002 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000005); runOnlyForDeploymentPostprocessing = 0; };

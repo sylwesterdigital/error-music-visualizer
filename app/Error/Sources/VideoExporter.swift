@@ -89,7 +89,7 @@ final class VideoExporter {
                        liquidSettings:LiquidSettings,geometry:GeometrySettings,postFX:PostFXSettings,
                        capture:CaptureSource?,microphone:Bool,width:Int,height:Int,fps:Int,
                        duration:Double,url:URL,audioURL:URL?,fadeSeconds:Float,fadeColor:NSColor,
-                       project:AutomationProject?=nil,encoding:ExportEncoding=ExportEncoding(),progress:@escaping(Double)->Void,
+                       project:AutomationProject?=nil,visualFile:URL?=nil,visualFileLoop:Bool=true,encoding:ExportEncoding=ExportEncoding(),progress:@escaping(Double)->Void,
                        completion:@escaping(String?)->Void) {
         resetCancellation()
         // NSColor is read on the main thread before the worker starts.
@@ -115,7 +115,8 @@ final class VideoExporter {
                 desc.storageMode = .shared;desc.usage = [.renderTarget]
                 guard let texture=device.makeTexture(descriptor:desc) else {throw ExportFailure(message:"Cannot allocate export texture")}
                 let frames=FrameRenderer(device:device,pipelines:pipelines)
-                let liveCapture=settings.sourceMode>0.5 || microphone
+                let liveCapture=project==nil && ((settings.sourceMode>0.5 && visualFile==nil && capture != nil) || microphone)
+                let movieReader=VisualMovieReader(device:device)
                 let writer=try AVAssetWriter(outputURL:intermediate,fileType:fileType)
                 writer.shouldOptimizeForNetworkUse=true
                 let options=encoding.videoSettings(width:width,height:height,fps:fps)
@@ -185,8 +186,25 @@ final class VideoExporter {
                             liquid.count=liquid.enabled>0.5 ? Float(min(32,max(1,Int(liquid.density*32)))) : 0
                             liquidSimulation.advance(to:targetTime,settings:liquid)
                             let packed=liquidSimulation.state.drops+liquidSimulation.state.trails
-                            let camera=params.sourceMode>0.5 ? capture?.frame() : nil
-                            if params.sourceMode>0.5 && camera==nil {throw ExportFailure(message:"Camera frame unavailable")}
+                            var camera:CameraFrame?
+                            if params.sourceMode>0.5 {
+                                if let automation=automation {
+                                    if let sample=automation.visualSample {
+                                        camera=try movieReader.frame(sample)
+                                    } else if automation.visualKind==1 {
+                                        throw ExportFailure(message:"Link the project's video file before exporting.")
+                                    } else {
+                                        // Unrecorded camera intervals are procedural. Never
+                                        // substitute today's live camera for a saved camera take.
+                                        params.sourceMode=0
+                                    }
+                                } else if let video=visualFile {
+                                    camera=try movieReader.frame(VisualSample(url:video,time:targetTime,loop:visualFileLoop))
+                                } else if let capture=capture {
+                                    camera=capture.frame()
+                                    if camera==nil {throw ExportFailure(message:"Camera frame unavailable")}
+                                } else {params.sourceMode=0}
+                            }
                             guard frames.encode(command,output:texture,params:params,liquid:liquid,packed:packed,
                                                 geometry:automation?.geometry ?? geometry,camera:camera,postFX:automation?.fx ?? postFX) else {
                                 throw ExportFailure(message:"Cannot encode Metal render passes")

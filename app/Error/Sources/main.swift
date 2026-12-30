@@ -46,18 +46,19 @@ struct Params {
     var audioMid: Float = 0
     var audioTreble: Float = 0
     var pointerEnabled: Float = 1
-    var sourceMode: Float = 0 // 0 procedural, 1 camera, 2 warped camera, 3 internal geometry pass
+    var sourceMode: Float = 0 // 0 procedural, 1 video, 2 warped video, 3 geometry pass, 4 overlay, 5 warped overlay
     var sourceStrength: Float = 1
     var sourceMirror: Float = 1
     var halftoneEnabled: Float = 0
     var halftoneGain: Float = 1
+    var sourceMix: Float = 1
 }
 
 let shader = #"""
 #include <metal_stdlib>
 using namespace metal;
 struct VertexOut { float4 position [[position]]; float2 uv; };
-struct Params { float time, speed, turbulence, scale, aspect; int mode; float mouseX, mouseY, mouseDown, mouseActive; int nextMode; float blend; float fadeSeconds, fadeRed, fadeGreen, fadeBlue; float exposure,saturation,hue,contrast,threshold,sharpness,pixelation,halftoneSize,halftoneShape,halftoneGrid,colorLow,colorHigh,audioReactive,audioVolume,audioBass,audioMid,audioTreble,pointerEnabled,sourceMode,sourceStrength,sourceMirror,halftoneEnabled,halftoneGain; };
+struct Params { float time, speed, turbulence, scale, aspect; int mode; float mouseX, mouseY, mouseDown, mouseActive; int nextMode; float blend; float fadeSeconds, fadeRed, fadeGreen, fadeBlue; float exposure,saturation,hue,contrast,threshold,sharpness,pixelation,halftoneSize,halftoneShape,halftoneGrid,colorLow,colorHigh,audioReactive,audioVolume,audioBass,audioMid,audioTreble,pointerEnabled,sourceMode,sourceStrength,sourceMirror,halftoneEnabled,halftoneGain,sourceMix; };
 vertex VertexOut vertexMain(uint id [[vertex_id]]) {
     float2 pos[3] = {float2(-1,-1),float2(3,-1),float2(-1,3)};
     VertexOut o; o.position=float4(pos[id],0,1); o.uv=pos[id]*0.5+0.5; return o;
@@ -411,18 +412,28 @@ float3 sampleCamera(texture2d<float> source,float2 uv,constant Params &u) {
 float3 sourceColor(texture2d<float> source,float2 p,float2 fireP,float t,constant Params &u) {
     if(u.sourceMode<.5)
         return organicTransition(p,fireP,t,u.scale,u.turbulence,u.mode,u.nextMode,u.aspect,u.blend);
-    if(u.sourceMode>2.5) {
+    if(abs(u.sourceMode-3.0)<0.25) {
         constexpr sampler smp(coord::normalized,address::clamp_to_edge,filter::linear);
         float2 uv=fireP/float2(u.aspect,1)*.5+.5;
         return source.sample(smp,float2(uv.x,1-uv.y)).rgb;
     }
-    if(u.sourceMode>1.5) {
+    float2 proceduralP=p;
+    if((u.sourceMode>1.5 && u.sourceMode<2.5) || u.sourceMode>4.5) {
         float2 a=cameraWarp(p,t,u.scale,u.turbulence,u.mode);
         float2 b=cameraWarp(p,t,u.scale,u.turbulence,u.nextMode);
         float k=smoothstep(0.0,1.0,clamp(u.blend,0.0,1.0));
         p=mix(p,mix(a,b,k),u.sourceStrength);
     }
-    return sampleCamera(source,p/float2(u.aspect,1)*.5+.5,u);
+    float3 video=sampleCamera(source,p/float2(u.aspect,1)*.5+.5,u);
+    float amount=clamp(u.sourceMix,0.0,1.0);
+    if(u.sourceMode<3.5 && amount>=0.9999) return video;
+    float3 procedural=organicTransition(proceduralP,fireP,t,u.scale,u.turbulence,u.mode,u.nextMode,u.aspect,u.blend);
+    if(u.sourceMode>3.5) {
+        // Screen composite the full procedural shader on top of the footage.
+        float3 overlay=1.0-(1.0-clamp(video,0.0,1.0))*(1.0-clamp(procedural,0.0,1.0));
+        return mix(video,overlay,amount);
+    }
+    return mix(procedural,video,amount);
 }
 
 struct LiquidSettings { float enabled, gravityX, gravityY, density, size, viscosity, trail, refraction, glow, count; };
@@ -477,7 +488,7 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],constant Params &u [[buff
     // Other effects retain interactive mouse distortion.
     float2 originalP=(sampledUV-0.5)*2.0; originalP.x*=u.aspect;
     float3 result=sourceColor(source,p,originalP,t,u);
-    if (liq.enabled > 0.5 && u.sourceMode<2.5) {
+    if (liq.enabled > 0.5 && abs(u.sourceMode-3.0)>0.25) {
         float2 uv=sampledUV;
         float2 displacement=float2(0.0);
         float coverage=0.0;
@@ -515,7 +526,7 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],constant Params &u [[buff
         result=clamp(result,0.0,1.0);
     }
     // Global colour controls, applied identically to all effect modes.
-    if(u.sourceMode<2.5) {
+    if(abs(u.sourceMode-3.0)>0.25) {
     float exposure=u.exposure+reactive*volume*0.65;
     result*=exp2(exposure);
     float luma=dot(result,float3(0.2126,0.7152,0.0722));
@@ -715,6 +726,9 @@ struct CameraSettings: Codable {
     var distorted: Bool = true
     var strength: Float = 1
     var mirrored: Bool = true
+    var overlay: Bool? = nil
+    var mix: Float? = nil
+    var mode:Float {overlay == true ? (distorted ? 5 : 4) : (distorted ? 2 : 1)}
 }
 // Intensity slots retain their original QBRiQ indices.
 let postFXNames=["Chromatic aberration","Lens distortion","Prismatic refraction","Bloom & halation",
@@ -808,7 +822,14 @@ let automationLanes:[AutomationLane] = {
         AutomationLane("bgG","Background green","3D",0,1,0.067),
         AutomationLane("bgB","Background blue","3D",0,1,0.082),
         AutomationLane("liquid","Droplets on","Liquid",0,1,0,true),
-        AutomationLane("rack","FX rack on","Post FX",0,1,1,true)
+        AutomationLane("rack","FX rack on","Post FX",0,1,1,true),
+        AutomationLane("sourceKind","Visual source (0 shader / 1 file / 2 camera)","Video",0,2,0,true),
+        AutomationLane("sourceWarp","Video warp","Video",0,1,1,true),
+        AutomationLane("sourceOverlay","Shader overlay","Video",0,1,0,true),
+        AutomationLane("sourceStrength","Warp amount","Video",0,3,1),
+        AutomationLane("sourceMirror","Mirror video","Video",0,1,1,true),
+        AutomationLane("sourceMix","Visual blend","Video",0,1,1),
+        AutomationLane("sourceLoop","Loop video file","Video",0,1,1,true)
     ]
     let geo:[(String,Float,Float,Float)]=[("Grid density",8,200,64),("Depth",0,400,100),("Object size",5,200,80),("Rotation X",-180,180,25),("Rotation Y",-180,180,-25),("Rotation Z",-180,180,0),("Orbit rate",-120,120,15),("Zoom",10,300,100),("Audio depth",0,200,50)]
     for (i,s) in geo.enumerated() {a.append(AutomationLane("geo"+String(i),s.0,"3D",s.1,s.2,s.3))}
@@ -832,6 +853,9 @@ struct AutomationFrame {
     var liquid:LiquidSettings
     var geometry:GeometrySettings
     var fx:PostFXSettings
+    var visualSample:VisualSample? = nil
+    var visualKind:Int = 0
+    var previewLiveCamera:Bool = false
 }
 struct AutomationProject:Codable {
     var format:Int=1
@@ -841,6 +865,19 @@ struct AutomationProject:Codable {
     var duration:Double
     var baseline:[String:Float]
     var tracks:[String:[AutomationPoint]]=[:]
+    // Optional fields decode old version-1 project JSON without migration.
+    var visualFilePath:String? = nil
+    var cameraTakes:[CameraTake]? = nil
+
+    func visualSample(at time:Double,kind:Int,loop:Bool)->VisualSample? {
+        if kind==1,let path=visualFilePath {
+            return VisualSample(url:URL(fileURLWithPath:path),time:time,loop:loop)
+        }
+        if kind==2,let take=cameraTakes?.last(where:{$0.contains(time)}) {
+            return VisualSample(url:URL(fileURLWithPath:take.path),time:time-take.start,loop:false)
+        }
+        return nil
+    }
 
     static func upperBound(_ points:[AutomationPoint],_ time:Double)->Int {
         var l=0,r=points.count
@@ -895,7 +932,12 @@ struct AutomationProject:Codable {
         l.size=get("liq3");l.viscosity=get("liq4");l.trail=get("liq5");l.refraction=get("liq6");l.glow=get("liq7")
         let g=GeometrySettings(mode:Int(get("geometry")),depthSource:Int(get("depthSource")),values:(0..<9).map{get("geo"+String($0))},invert:get("invert")>0.5,background:[get("bgR"),get("bgG"),get("bgB")])
         let fx=PostFXSettings(enabled:get("rack")>0.5,amounts:(0..<14).map{get("fx"+String($0))})
-        return AutomationFrame(params:p,liquid:l,geometry:g,fx:fx)
+        let kind=Int(get("sourceKind"))
+        let warp=get("sourceWarp")>0.5,overlay=get("sourceOverlay")>0.5
+        p.sourceMode=kind==0 ? 0 : (overlay ? (warp ? 5 : 4) : (warp ? 2 : 1))
+        p.sourceStrength=get("sourceStrength");p.sourceMirror=get("sourceMirror");p.sourceMix=get("sourceMix")
+        return AutomationFrame(params:p,liquid:l,geometry:g,fx:fx,
+                               visualSample:visualSample(at:time,kind:kind,loop:get("sourceLoop")>0.5),visualKind:kind)
     }
     @discardableResult mutating func write(_ key:String,time:Double,value:Float,ramp:Bool,id:UUID?=nil)->UUID? {
         guard let lane=automationByKey[key],time.isFinite,value.isFinite else {return nil}
@@ -919,6 +961,16 @@ struct AutomationProject:Codable {
         guard format==1,duration.isFinite,duration>0,duration<=3600,
               !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,name.count<=200 else {return nil}
         var result=self
+        if let path=visualFilePath {guard !path.isEmpty,path.hasPrefix("/"),path.count<=8192 else {return nil}}
+        if let takes=cameraTakes {
+            guard takes.count<=2000 else {return nil}
+            var seen=Set<UUID>()
+            for take in takes {
+                guard take.start.isFinite,take.duration.isFinite,take.start>=0,take.duration>0,
+                      take.start<duration,take.end<=duration+0.05,take.path.hasPrefix("/"),
+                      take.path.count<=8192,seen.insert(take.id).inserted else {return nil}
+            }
+        }
         var count=0
         result.baseline=Dictionary(uniqueKeysWithValues:automationLanes.map {($0.key,$0.clamp(baseline[$0.key] ?? $0.initial))})
         result.tracks=[:]
@@ -1531,6 +1583,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     let frameRenderer: FrameRenderer
     let capture: CaptureSource
     var cameraEnabled = false
+    var visualKind=0 // 0 procedural, 1 linked video, 2 live camera / camera takes
+    var visualFileURL:URL?
+    var visualFileLoops=true
+    var visualFileStarted=ProcessInfo.processInfo.systemUptime
+    var audioClockLinked=false
+    let movieReader:VisualMoviePreview
     var microphoneEnabled = false
     var cameraSettings=CameraSettings()
     var geometry=GeometrySettings()
@@ -1538,6 +1596,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var recordedRevision:UInt64=0
     private var lastRecordedRevision:UInt64=UInt64.max
     private var lastRecordedSize=CGSize.zero
+    private var lastVisualRevision:UInt64=UInt64.max
     var recordedFrame:AutomationFrame? {didSet {recordedRevision &+= 1}}
     let start = ProcessInfo.processInfo.systemUptime
     var speed: Float
@@ -1570,6 +1629,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             return nil
         }
         self.capture=CaptureSource(device:device)
+        self.movieReader=VisualMoviePreview(device:device)
         self.queue=queue
         self.speed=speed;self.turbulence=turbulence;self.scale=scale;self.mode=mode
         self.sourceMode=mode;self.targetMode=mode
@@ -1609,7 +1669,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         output.halftoneEnabled=post.halftoneEnabled;output.halftoneGain=post.halftoneGain
         output.colorLow=post.colorLow;output.colorHigh=post.colorHigh
         output.audioReactive=post.audioReactive;output.pointerEnabled=post.pointerEnabled
-        output.sourceMode=cameraEnabled ? (cameraSettings.distorted ? 2 : 1) : 0
+        output.sourceMode=visualKind==1 || (visualKind==2 && cameraEnabled) ? cameraSettings.mode : 0
+        output.sourceMix=cameraSettings.mix ?? 1
         output.sourceStrength=cameraSettings.strength
         output.sourceMirror=cameraSettings.mirrored ? 1 : 0
         if microphoneEnabled {
@@ -1645,10 +1706,25 @@ final class Renderer: NSObject, MTKViewDelegate {
             fromScale=scale; toScale=scale
         }
     }
+    func visualSourceFrame(automation:AutomationFrame?)->CameraFrame? {
+        if let a=automation {
+            if a.previewLiveCamera && cameraEnabled {return capture.frame()}
+            if let sample=a.visualSample {return movieReader.frame(sample)}
+            return nil
+        }
+        if visualKind==2 {return cameraEnabled ? capture.frame() : nil}
+        if visualKind==1,let url=visualFileURL {
+            let t=audioClockLinked ? audioTime : ProcessInfo.processInfo.systemUptime-visualFileStarted
+            return movieReader.frame(VisualSample(url:url,time:t,loop:visualFileLoops))
+        }
+        return nil
+    }
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
     func draw(in view: MTKView) {
         let automation=recordedFrame
-        if automation != nil && lastRecordedRevision==recordedRevision && lastRecordedSize==view.drawableSize {return}
+        let visualRevision=movieReader.revision
+        if let automation=automation,!automation.previewLiveCamera && lastRecordedRevision==recordedRevision &&
+            lastRecordedSize==view.drawableSize && (automation.visualSample==nil || visualRevision==lastVisualRevision) {return}
         guard let drawable=view.currentDrawable,let buffer=queue.makeCommandBuffer() else {return}
         let interactive = view as? InteractiveView
         var params=currentParams(time:Float(ProcessInfo.processInfo.systemUptime-start),
@@ -1666,10 +1742,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         liquidSimulation.advance(to:Double(params.time),settings:liquid)
         let packed=liquidSimulation.state.drops+liquidSimulation.state.trails
         guard frameRenderer.encode(buffer,output:drawable.texture,params:params,liquid:liquid,
-                                   packed:packed,geometry:automation?.geometry ?? geometry,camera:automation == nil && cameraEnabled ? capture.frame() : nil,postFX:automation?.fx ?? postFX) else {return}
+                                   packed:packed,geometry:automation?.geometry ?? geometry,camera:visualSourceFrame(automation:automation),postFX:automation?.fx ?? postFX) else {return}
         buffer.present(drawable)
         buffer.commit()
-        if automation != nil {lastRecordedRevision=recordedRevision;lastRecordedSize=view.drawableSize}
+        if automation != nil {lastRecordedRevision=recordedRevision;lastRecordedSize=view.drawableSize;lastVisualRevision=visualRevision}
     }
 }
 // A separate, original performance console. The compact overlay remains the
@@ -2199,7 +2275,7 @@ private final class LiveConsole:NSView {
         guard let c=c else {return}
         let mode=max(0,min(c.effects.count-1,c.effectPopup.indexOfSelectedItem))
         let recordingStatus=c.recorder.armed ? "  /  REC ARMED" : (c.recorder.running ? "  /  PLAYBACK" : "")
-        let text=c.effects[mode]+"  /  "+(c.renderer.cameraEnabled ? "CAMERA" : "PROCEDURAL")+(c.exporting ? "  /  EXPORTING" : recordingStatus)
+        let text=c.effects[mode]+"  /  "+(["PROCEDURAL","VIDEO","CAMERA"][max(0,min(2,c.renderer.visualKind))])+(c.exporting ? "  /  EXPORTING" : recordingStatus)
         if status.stringValue != text {status.stringValue=text}
         fullscreen.present(window?.styleMask.contains(.fullScreen)==true ? "Exit full screen" : "Full screen")
         let timelineTitle=c.timelineIsFloating ? "Timeline" : (recordingDockVisible ? "Timeline −" : "Timeline +")
@@ -2482,7 +2558,11 @@ private final class LiveConsole:NSView {
         inputs.row([command("Camera",c.cameraButton,active:{c.renderer.cameraEnabled},dynamicTitle:{c.renderer.cameraEnabled ? "Camera ON" : "Start camera"}),
                     command("Microphone",c.microphoneButton,active:{c.renderer.microphoneEnabled},dynamicTitle:{c.renderer.microphoneEnabled ? "Mic ON" : "Start mic"})],56)
         inputs.row([LivePadButton("Load audio",onTap:{[weak c] b in c?.selectAudio(b)}),command("Play / pause",c.audioPlayButton,active:{c.renderer.audioIsPlaying},dynamicTitle:{c.renderer.audioIsPlaying ? "Pause" : "Play"})],56)
-        inputs.row([toggle("Loop audio",c.audioLoopCheckbox),toggle("Camera warp",c.cameraDistort)],46)
+        inputs.row([popup(c.visualSourcePopup),command("Video file",c.videoFileButton)],48)
+        inputs.row([toggle("Loop audio",c.audioLoopCheckbox),toggle("Video warp",c.cameraDistort)],46)
+        inputs.row([toggle("Shader overlay",c.cameraOverlay),toggle("Loop video",c.videoLoopToggle)],46)
+        inputs.row([fader("Visual blend",c.cameraMix)],58)
+        inputs.row([mirroredText(c.videoPathLabel)],24)
         inputs.row([mirroredText(c.audioPathLabel)],22)
         inputs.row([meters(c)],112)
         inputs.row([mirroredText(c.captureStatus)],22)
@@ -2528,9 +2608,13 @@ private final class LiveConsole:NSView {
         let video=LiveCard("Video input")
         video.row([liveLabel("Webcam device")],22).row([popup(c.cameraPopup)],44)
         video.row([command("Start camera",c.cameraButton,active:{c.renderer.cameraEnabled},dynamicTitle:{c.renderer.cameraEnabled ? "Stop camera" : "Start camera"})],64)
-        video.row([toggle("Shader warp",c.cameraDistort),toggle("Mirror",c.cameraMirror)],53)
+        video.row([popup(c.visualSourcePopup),command("Choose video",c.videoFileButton)],58)
+        video.row([mirroredText(c.videoPathLabel)],24)
+        video.row([toggle("Shader warp",c.cameraDistort),toggle("Shader overlay",c.cameraOverlay)],53)
+        video.row([toggle("Mirror",c.cameraMirror),toggle("Loop video",c.videoLoopToggle)],53)
         video.row([fader("Distortion strength",c.cameraStrength)],66)
-        video.row([mirroredText(c.captureStatus)],24)
+        video.row([fader("Visual blend",c.cameraMix)],66)
+        video.row([mirroredText(c.captureStatus)],30)
         let mic=LiveCard("Microphone input")
         mic.row([liveLabel("Audio device")],22).row([popup(c.microphonePopup)],44)
         mic.row([command("Start mic",c.microphoneButton,active:{c.renderer.microphoneEnabled},dynamicTitle:{c.renderer.microphoneEnabled ? "Stop mic" : "Start mic"})],64)
@@ -2785,6 +2869,12 @@ final class Controls: NSObject {
     var microphoneButton=NSButton()
     var microphonePopup=NSPopUpButton()
     var cameraDistort=NSButton()
+    var cameraOverlay=NSButton()
+    var cameraMix=NSSlider()
+    var visualSourcePopup=NSPopUpButton()
+    var videoFileButton=NSButton()
+    var videoLoopToggle=NSButton()
+    var videoPathLabel=NSTextField(labelWithString:"No video file")
     var cameraMirror=NSButton()
     var cameraStrength=NSSlider()
     var cameraStrengthValue=NSTextField(string:"")
@@ -3255,8 +3345,28 @@ final class Controls: NSObject {
         refreshPresets()
     }
     func installCaptureAndGeometry() {
-        let newHeight: CGFloat=2660
+        let newHeight: CGFloat=2910
         panel.frame=NSRect(x:0,y:0,width:312,height:newHeight)
+        addLabel("VISUAL SOURCE",x:20,y:2880,width:270,size:13,bold:true)
+        visualSourcePopup=NSPopUpButton(frame:NSRect(x:20,y:2845,width:270,height:28),pullsDown:false)
+        visualSourcePopup.addItems(withTitles:["Procedural only","Video file","Webcam / takes"])
+        visualSourcePopup.target=self;visualSourcePopup.action=#selector(visualSourceChanged(_:))
+        panel.addSubview(visualSourcePopup)
+        videoFileButton=NSButton(title:"Choose video file…",target:self,action:#selector(chooseVisualMovie(_:)))
+        videoFileButton.frame=NSRect(x:20,y:2810,width:270,height:30);videoFileButton.bezelStyle = .rounded
+        panel.addSubview(videoFileButton)
+        videoPathLabel=label("No video file",size:11,bold:false);videoPathLabel.frame=NSRect(x:20,y:2785,width:270,height:22)
+        panel.addSubview(videoPathLabel)
+        videoLoopToggle=NSButton(checkboxWithTitle:"Loop video",target:self,action:#selector(cameraChanged(_:)))
+        videoLoopToggle.state = .on;videoLoopToggle.contentTintColor = .white
+        videoLoopToggle.frame=NSRect(x:20,y:2755,width:125,height:25);panel.addSubview(videoLoopToggle)
+        cameraOverlay=NSButton(checkboxWithTitle:"Shader overlay",target:self,action:#selector(cameraChanged(_:)))
+        cameraOverlay.contentTintColor = .white
+        cameraOverlay.frame=NSRect(x:151,y:2755,width:140,height:25);panel.addSubview(cameraOverlay)
+        addLabel("VISUAL BLEND",x:20,y:2729,width:270,size:10,bold:true)
+        cameraMix=NSSlider(value:1,minValue:0,maxValue:1,target:self,action:#selector(cameraChanged(_:)))
+        cameraMix.isContinuous=true;cameraMix.frame=NSRect(x:18,y:2702,width:272,height:24);panel.addSubview(cameraMix)
+
         addLabel("LIVE INPUTS",x:20,y:2625,width:270,size:13,bold:true)
         cameraDevices=CaptureSource.devices(.video)
         microphoneDevices=CaptureSource.devices(.audio)
@@ -3336,8 +3446,13 @@ final class Controls: NSObject {
         controlsScroll.reflectScrolledClipView(controlsScroll.contentView)
         captureTimer=Timer.scheduledTimer(withTimeInterval:0.15,repeats:true) { [weak self] _ in
             guard let self=self,!self.capturePending else {return}
+            if self.recorder.active && self.recorder.cameraTakeProblem != nil {
+                self.captureStatus.stringValue=self.recorder.cameraTakeProblem ?? ""
+                return
+            }
             if self.renderer.cameraEnabled || self.renderer.microphoneEnabled {
                 var message=self.renderer.cameraEnabled ? (self.renderer.capture.frame() == nil ? "Camera waiting for frame" : "Camera live") : "Camera off"
+                if self.recorder.capturingCamera {message="● Recording camera take · music clock"}
                 if self.renderer.microphoneEnabled {
                     let b=self.renderer.capture.bands()
                     message+=" · Mic \(Int(b.0*100))%\nBass \(Int(b.1*100)) · Mid \(Int(b.2*100)) · High \(Int(b.3*100))"
@@ -3404,25 +3519,29 @@ final class Controls: NSObject {
         fxChanged(nil)
     }
     func updateCaptureControls() {
-        let ready = !exporting && !capturePending && !recorder.active
+        let ready = !exporting && !capturePending
+        let microphoneReady=ready && !recorder.active
+        videoFileButton.isEnabled=ready
+        visualSourcePopup.isEnabled=ready
         cameraButton.title=renderer.cameraEnabled ? "Stop camera" : "Start camera"
         microphoneButton.title=renderer.microphoneEnabled ? "Stop mic" : "Start mic"
         cameraButton.isEnabled=ready && (renderer.cameraEnabled || !cameraDevices.isEmpty)
-        microphoneButton.isEnabled=ready && (renderer.microphoneEnabled || !microphoneDevices.isEmpty)
+        microphoneButton.isEnabled=microphoneReady && (renderer.microphoneEnabled || !microphoneDevices.isEmpty)
         cameraPopup.isEnabled=ready && !renderer.cameraEnabled && !cameraDevices.isEmpty
-        microphonePopup.isEnabled=ready && !renderer.microphoneEnabled && !microphoneDevices.isEmpty
+        microphonePopup.isEnabled=microphoneReady && !renderer.microphoneEnabled && !microphoneDevices.isEmpty
         audioCheckbox.isEnabled = !renderer.microphoneEnabled
         audioCheckbox.title=renderer.microphoneEnabled ? "Mic export uses manual duration" : "Match video duration to audio"
         audioPlayButton.isEnabled = !renderer.microphoneEnabled && audioPlayer != nil
     }
     @objc func toggleCamera(_ sender:NSButton) {
-        guard !recorder.active,!exporting,!capturePending else {return}
+        guard !exporting,!capturePending else {return}
         capturePending=true;updateCaptureControls()
         if renderer.cameraEnabled {
             renderer.cameraEnabled=false
             renderer.capture.stop(.video) { [weak self] in
                 guard let self=self else {return}
                 self.capturePending=false;self.captureStatus.stringValue="Camera stopped";self.updateCaptureControls()
+                self.recorder.refreshVisualPreview()
             }
         } else {
             let i=cameraPopup.indexOfSelectedItem
@@ -3432,6 +3551,7 @@ final class Controls: NSObject {
                 guard let self=self else {return}
                 self.capturePending=false;self.renderer.cameraEnabled=error==nil
                 self.captureStatus.stringValue=error ?? "Camera live"
+                if error==nil {self.visualSourcePopup.selectItem(at:2);self.visualSourceChanged(self.visualSourcePopup)}
                 self.updateCaptureControls()
                 if let error=error {self.captureAlert(error)}
             }
@@ -3469,14 +3589,41 @@ final class Controls: NSObject {
     func captureAlert(_ message:String) {
         let alert=NSAlert();alert.messageText="Live input unavailable";alert.informativeText=message;alert.runModal()
     }
+    func setVisualFile(_ url:URL?) {
+        renderer.visualFileURL=url;renderer.visualFileStarted=ProcessInfo.processInfo.systemUptime
+        if let url=url {
+            let exists=FileManager.default.fileExists(atPath:url.path)
+            videoPathLabel.stringValue=(exists ? "" : "Missing: ")+url.lastPathComponent
+            videoPathLabel.toolTip=url.path
+        } else {videoPathLabel.stringValue="No video file";videoPathLabel.toolTip=nil}
+    }
+    @objc func chooseVisualMovie(_ sender:Any?) {
+        guard !exporting,!capturePending else {return}
+        if recorder.active {recorder.pause()}
+        let open=NSOpenPanel();open.allowedContentTypes=[.movie];open.canChooseFiles=true
+        open.canChooseDirectories=false;open.allowsMultipleSelection=false
+        guard open.runModal() == .OK,let url=open.url else {return}
+        guard VisualMovieReader.duration(of:url) != nil else {captureAlert("Choose a readable video file (MOV, MP4 or another macOS-supported movie).");return}
+        if recorder.active {recorder.attachVisualFile(url);return}
+        setVisualFile(url);cameraMirror.state = .off
+        visualSourcePopup.selectItem(at:1);visualSourceChanged(visualSourcePopup)
+    }
+    @objc func visualSourceChanged(_ sender:NSPopUpButton) {
+        renderer.visualKind=max(0,min(2,sender.indexOfSelectedItem))
+        cameraChanged(nil)
+        if recorder.active {recorder.visualSelectionChanged(renderer.visualKind)}
+    }
     @objc func cameraChanged(_ sender:Any?) {
         defer {automationDidChange()}
-        renderer.cameraSettings=CameraSettings(distorted:cameraDistort.state == .on,strength:Float(cameraStrength.doubleValue),mirrored:cameraMirror.state == .on)
+        renderer.visualFileLoops=videoLoopToggle.state == .on
+        renderer.cameraSettings=CameraSettings(distorted:cameraDistort.state == .on,strength:Float(cameraStrength.doubleValue),mirrored:cameraMirror.state == .on,overlay:cameraOverlay.state == .on,mix:Float(cameraMix.doubleValue))
         cameraStrengthValue.stringValue=String(format:"%.2f",cameraStrength.doubleValue)
     }
     func restoreCamera(_ settings:CameraSettings) {
         cameraDistort.state=settings.distorted ? .on : .off
         cameraMirror.state=settings.mirrored ? .on : .off
+        cameraOverlay.state=settings.overlay == true ? .on : .off
+        cameraMix.doubleValue=Double(settings.mix ?? 1)
         cameraStrength.doubleValue=Double(settings.strength)
         cameraChanged(nil)
     }
@@ -3646,9 +3793,10 @@ final class Controls: NSObject {
         let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:w,height:h,mipmapped:false)
         desc.storageMode = .shared; desc.usage = .renderTarget
         guard let texture=device.makeTexture(descriptor:desc),let command=renderer.queue.makeCommandBuffer() else {return nil}
-        let camera=renderer.cameraEnabled ? renderer.capture.frame() : nil
+        let camera=renderer.visualSourceFrame(automation:renderer.recordedFrame)
         let cameraStyle=preset.visual?.camera ?? CameraSettings()
-        params.sourceMode=camera != nil ? (cameraStyle.distorted ? 2 : 1) : 0
+        params.sourceMode=camera != nil ? cameraStyle.mode : 0
+        params.sourceMix=cameraStyle.mix ?? 1
         params.sourceStrength=cameraStyle.strength;params.sourceMirror=cameraStyle.mirrored ? 1 : 0
         let preview=FrameRenderer(device:device,pipelines:renderer.pipelines)
         let geom=preset.visual?.geometry ?? GeometrySettings()
@@ -3812,13 +3960,13 @@ final class Controls: NSObject {
     }
     func clearAudio() {
         audioPlayer?.stop();audioPlaybackTimer?.invalidate();audioPlaybackTimer=nil
-        audioPlayer=nil;audioURL=nil;renderer.audioAnalysis=nil;renderer.audioTime=0;renderer.audioIsPlaying=false
+        audioPlayer=nil;audioURL=nil;renderer.audioAnalysis=nil;renderer.audioTime=0;renderer.audioIsPlaying=false;renderer.audioClockLinked=false
         audioPathLabel.stringValue="No audio selected";audioPlayButton.title="PLAY";updateCaptureControls()
     }
     @discardableResult func installAudio(_ url:URL)->Bool {
         guard let player=try? AVAudioPlayer(contentsOf:url),player.prepareToPlay() else {return false}
         clearAudio()
-        audioURL=url;audioPlayer=player
+        audioURL=url;audioPlayer=player;renderer.audioClockLinked=true
         renderer.audioAnalysis=AudioAnalysis(url:url)
         player.numberOfLoops=audioLoopCheckbox.state == .on ? -1 : 0
         audioPathLabel.stringValue=url.lastPathComponent
@@ -3865,7 +4013,7 @@ final class Controls: NSObject {
             renderer.audioTime=player.currentTime
             audioPlayButton.title = "PAUSE"
             audioPlaybackTimer?.invalidate()
-            audioPlaybackTimer = Timer.scheduledTimer(withTimeInterval:0.05,repeats:true) { [weak self] _ in
+            audioPlaybackTimer = Timer.scheduledTimer(withTimeInterval:1.0/60.0,repeats:true) { [weak self] _ in
                 guard let self = self else { return }
                 self.renderer.audioTime=self.audioPlayer?.currentTime ?? 0
                 if self.audioPlayer?.isPlaying != true {
@@ -3916,8 +4064,21 @@ final class Controls: NSObject {
         if performance != nil && !recorder.audioReady {
             exportStatus.stringValue="Relink project audio before exporting";return
         }
-        if renderer.cameraEnabled && renderer.capture.frame() == nil {
+        let liveCamera=performance==nil && renderer.visualKind==2 && renderer.cameraEnabled
+        let linkedMovie=performance==nil && renderer.visualKind==1 ? renderer.visualFileURL : nil
+        if liveCamera && renderer.capture.frame() == nil {
             exportStatus.stringValue="Waiting for camera frame";return
+        }
+        if performance==nil && renderer.visualKind==1 && linkedMovie==nil {
+            captureAlert("Choose a video file before exporting the video-file source.");return
+        }
+        if let performance=performance {
+            // Studio exports only repeatable recorded inputs, never a fresh
+            // live webcam. Missing linked media must not silently go black.
+            let paths=(performance.cameraTakes ?? []).map{$0.path} + (performance.visualFilePath.map{[$0]} ?? [])
+            if let missing=paths.first(where:{!FileManager.default.fileExists(atPath:$0)}) {
+                captureAlert("Relink missing visual media: "+URL(fileURLWithPath:missing).lastPathComponent);return
+            }
         }
         // Match the whole timeline or soundtrack by default, while allowing
         // a shorter or longer custom duration without changing the project.
@@ -3943,6 +4104,13 @@ final class Controls: NSObject {
         save.allowedContentTypes=request.encoding.codec.isProRes ? [.quickTimeMovie] : [.mpeg4Movie]
         save.nameFieldStringValue=(performance?.name ?? effects[Int(renderer.mode)].lowercased())+"."+request.encoding.codec.fileExtension
         guard save.runModal() == .OK,let url=save.url else {return}
+        var usedPaths=(performance?.cameraTakes ?? []).map{$0.path}
+        if let path=performance?.visualFilePath {usedPaths.append(path)}
+        if let path=linkedMovie?.path {usedPaths.append(path)}
+        if let path=audioURL?.path {usedPaths.append(path)}
+        if usedPaths.contains(where:{URL(fileURLWithPath:$0).resolvingSymlinksInPath().standardizedFileURL==url.resolvingSymlinksInPath().standardizedFileURL}) {
+            captureAlert("Choose an output filename different from the source media.");return
+        }
         exportWidth.stringValue=String(w);exportHeight.stringValue=String(h);exportFPS.stringValue=String(fps)
         exportDuration.stringValue=String(format:"%.6f",duration);syncExportResolutionPreset()
         if performance==nil {audioCheckbox.state=request.matchSource ? .on : .off}
@@ -3957,12 +4125,14 @@ final class Controls: NSObject {
         exportButton.isEnabled=false
         cameraButton.isEnabled=false;microphoneButton.isEnabled=false
         cameraPopup.isEnabled=false;microphonePopup.isEnabled=false
+        videoFileButton.isEnabled=false;visualSourcePopup.isEnabled=false
         // Suspend the onscreen Metal draw loop to free GPU time for offline export.
         if let preview = host as? MTKView {
             previewWasPaused = preview.isPaused
             preview.isPaused = true
         }
-        let live=renderer.cameraEnabled || renderer.microphoneEnabled
+        let liveMic=performance==nil && renderer.microphoneEnabled
+        let live=liveCamera || liveMic
         exportStatus.stringValue=live ? "Recording live · preview paused" : "Rendering 0% · preview paused"
         var snapshot=renderer.currentParams(time:0,aspect:Float(w)/Float(h))
         // Offline rendering begins from the selected target preset, not an
@@ -3976,10 +4146,11 @@ final class Controls: NSObject {
         snapshot.mouseActive=0
         snapshot.mouseDown=0
         VideoExporter.render(device:device,pipelines:renderer.pipelines,settings:snapshot,liquidSettings:renderer.liquidSettings,
-                             geometry:renderer.geometry,postFX:renderer.postFX,capture:live ? renderer.capture : nil,microphone:renderer.microphoneEnabled,
-                             width:w,height:h,fps:fps,duration:duration,url:url,audioURL:renderer.microphoneEnabled ? nil : audioURL,
+                             geometry:renderer.geometry,postFX:renderer.postFX,capture:live ? renderer.capture : nil,microphone:liveMic,
+                             width:w,height:h,fps:fps,duration:duration,url:url,audioURL:liveMic ? nil : audioURL,
                              fadeSeconds:fadeCheckbox.state == .on ? Float(fadeSeconds) : 0,
-                             fadeColor:fadeColorWell.color,project:performance,encoding:request.encoding,
+                             fadeColor:fadeColorWell.color,project:performance,visualFile:linkedMovie,visualFileLoop:renderer.visualFileLoops,
+                             encoding:request.encoding,
                              progress:{[weak self] value in
                                 self?.exportProgress=value
                                 self?.exportStatus.stringValue="\(live ? "Recording" : "Rendering") \(Int(value*100))%"
@@ -4015,7 +4186,9 @@ extension Controls {
         var m:[String:NSControl]=["mode":effectPopup,"speed":sliders[0],"turbulence":sliders[1],"scale":sliders[2],
             "transition":transitionSlider,"pointer":pointerToggle,"halftone":halftoneToggle,"ink":halftoneGainSlider,
             "shape":shapePopup,"grid":gridToggle,"geometry":geometryPopup,"depthSource":depthPopup,
-            "invert":geoInvert,"liquid":liquidToggle,"rack":fxMasterToggle]
+            "invert":geoInvert,"liquid":liquidToggle,"rack":fxMasterToggle,
+            "sourceKind":visualSourcePopup,"sourceWarp":cameraDistort,"sourceOverlay":cameraOverlay,
+            "sourceStrength":cameraStrength,"sourceMirror":cameraMirror,"sourceMix":cameraMix,"sourceLoop":videoLoopToggle]
         for (i,key) in automationPostKeys.enumerated() {m[key]=postSliders[i]}
         for (i,s) in geoSliders.enumerated() {m["geo"+String(i)]=s}
         for (i,s) in liquidSliders.enumerated() {m["liq"+String(i)]=s}
@@ -4058,6 +4231,9 @@ extension Controls {
             if changed.contains(where:{$0.hasPrefix("liq")}) {liquidChanged(liquidToggle)}
             if changed.contains(where:{$0.hasPrefix("geo") || $0.hasPrefix("bg") || $0=="depthSource" || $0=="invert"}) {geometryChanged(nil)}
             if changed.contains("rack") || changed.contains(where:{$0.hasPrefix("fx")}) {fxChanged(nil)}
+            if changed.contains(where:{$0.hasPrefix("source")}) {
+                renderer.visualKind=max(0,min(2,visualSourcePopup.indexOfSelectedItem));cameraChanged(nil)
+            }
             presetPopup.selectItem(at:0)
         }
     }
@@ -4081,6 +4257,21 @@ final class PerformanceRecorder:NSObject {
     private var updating=false
     private var lastDraw:Double=0
     private var lastPhysical:[String:Float]=[:]
+    private var cameraWriter:CameraTakeWriter?
+    private(set) var cameraTakeProblem:String?
+    var capturingCamera:Bool {cameraWriter != nil}
+    var currentCameraInterval:(Double,Double)? {
+        guard let writer=cameraWriter else {return nil}
+        return (writer.start,max(writer.start,time))
+    }
+    private var takeFolder:URL {
+        ApplicationIdentity.dataDirectory.appendingPathComponent("Video Takes",isDirectory:true)
+    }
+    var visualName:String {
+        if let path=project?.visualFilePath {return URL(fileURLWithPath:path).lastPathComponent}
+        let count=project?.cameraTakes?.count ?? 0
+        return count>0 ? "\(count) camera take"+(count==1 ? "" : "s") : "No linked video"
+    }
     private let fm=FileManager.default
     private var folder:URL {
         ApplicationIdentity.dataDirectory.appendingPathComponent("Projects",isDirectory:true)
@@ -4099,14 +4290,25 @@ final class PerformanceRecorder:NSObject {
     @discardableResult func start()->Bool {
         if active {return true}
         guard let c=controls,!c.exporting else {return false}
-        guard !c.renderer.microphoneEnabled,!c.renderer.cameraEnabled,!c.capturePending else {
-            notice("Stop live inputs first","Recording projects use a reproducible procedural scene and a linked audio file. Stop the camera and microphone before opening the recorder.");return false
+        guard !c.capturePending else {
+            notice("Wait for input setup","The camera or microphone is still starting or stopping.");return false
+        }
+        // Studio's audio clock is always the linked music. Stop the separate
+        // live microphone session without stopping the camera or rejecting Studio.
+        if c.renderer.microphoneEnabled {
+            c.renderer.microphoneEnabled=false;c.capturePending=true
+            c.renderer.capture.stop(.audio) {[weak c] in
+                guard let c=c else {return}
+                c.capturePending=false;c.updateCaptureControls()
+                c.captureStatus.stringValue=c.renderer.cameraEnabled ? "Camera live · music soundtrack" : "Music soundtrack"
+            }
         }
         c.audioPlayer?.pause();c.audioPlaybackTimer?.invalidate();c.audioPlaybackTimer=nil
         c.renderer.audioIsPlaying=false;c.audioPlayButton.title="PLAY"
         if project==nil {newProjectWithoutPrompt()}
         else if c.audioURL?.path != project?.audioPath || (project?.audioPath != nil && c.audioPlayer==nil) {restoreAudio()}
-        active=true;armed=false;running=false
+        active=true;armed=false;running=false;cameraTakeProblem=nil
+        restoreVisualFile()
         c.updateCaptureControls()
         _=dockView()
         reloadList()
@@ -4139,10 +4341,12 @@ final class PerformanceRecorder:NSObject {
         controls?.updateCaptureControls()
     }
     func confirmDiscard()->Bool {
-        guard dirty else {return true}
+        // Finalize any in-progress camera take before deciding whether unsaved
+        // changes exist. A camera-only recording is also a project edit.
         pause()
+        guard dirty else {return true}
         let a=NSAlert();a.messageText="Save recording project?"
-        a.informativeText="Your unsaved automation edits will be lost if discarded."
+        a.informativeText="Your unsaved automation and camera take references will be lost if discarded. Captured movie files are kept locally."
         a.addButton(withTitle:"Save");a.addButton(withTitle:"Discard");a.addButton(withTitle:"Cancel")
         switch a.runModal() {
         case .alertFirstButtonReturn: return saveProject()
@@ -4158,8 +4362,8 @@ final class PerformanceRecorder:NSObject {
     private func newProjectWithoutPrompt() {
         guard let c=controls else {return}
         let d=min(3600,max(0.01,c.audioPlayer?.duration ?? 15))
-        project=AutomationProject(name:"Untitled",audioPath:c.audioPlayer == nil ? nil : c.audioURL?.path,duration:d,baseline:c.automationValues())
-        savedID=nil;time=0;dirty=false;lastTouch=[:]
+        project=AutomationProject(name:"Untitled",audioPath:c.audioPlayer == nil ? nil : c.audioURL?.path,duration:d,baseline:c.automationValues(),visualFilePath:c.renderer.visualFileURL?.path)
+        savedID=nil;time=0;dirty=false;lastTouch=[:];cameraTakeProblem=nil
     }
     func newProject() {
         guard !busy,confirmDiscard() else {return}
@@ -4211,13 +4415,13 @@ final class PerformanceRecorder:NSObject {
     private func install(_ p:AutomationProject,saved:Bool) {
         pause();armed=false;project=p;savedID=saved ? p.id : nil;dirty = !saved
         time=0;lastTouch=[:]
-        restoreAudio();seek(0);reloadList();ui?.resetSelection()
+        restoreAudio();restoreVisualFile();cameraTakeProblem=nil;seek(0);reloadList();ui?.resetSelection()
     }
     func deleteProject() {
         guard !busy,let id=savedID else {return}
         pause()
         let a=NSAlert();a.messageText="Delete \(project?.name ?? "project")?"
-        a.informativeText="The saved automation project will be removed. The source audio file is not changed."
+        a.informativeText="The saved automation project will be removed. Source audio, linked video and camera take files are not deleted."
         a.addButton(withTitle:"Delete");a.addButton(withTitle:"Cancel")
         guard a.runModal() == .alertFirstButtonReturn else {return}
         do {try fm.removeItem(at:projectURL(id));newProjectWithoutPrompt();armed=false;seek(0);reloadList();ui?.resetSelection()}
@@ -4240,6 +4444,90 @@ final class PerformanceRecorder:NSObject {
         do {let e=JSONEncoder();e.outputFormatting=[.prettyPrinted,.sortedKeys];try e.encode(project ?? p).write(to:url,options:.atomic)}
         catch {notice("Cannot export project",error.localizedDescription)}
     }
+    private func restoreVisualFile() {
+        let path=project?.visualFilePath
+        controls?.setVisualFile(path.map{URL(fileURLWithPath:$0)})
+    }
+    func attachVisualFile(_ url:URL) {
+        guard active,!busy,let c=controls,project != nil else {return}
+        pause()
+        guard var p=project else {return}
+        if let previous=p.visualFilePath,previous != url.path {
+            let a=NSAlert();a.messageText="Replace the linked video?"
+            a.informativeText="The new file will be used for every video-file segment in this project. Camera takes and music are unchanged."
+            a.addButton(withTitle:"Replace");a.addButton(withTitle:"Cancel")
+            guard a.runModal() == .alertFirstButtonReturn else {return}
+        }
+        p.visualFilePath=url.path
+        // A newly attached source becomes the project source from the start.
+        // In an existing source-edited timeline put the change at the playhead.
+        if p.tracks["sourceKind"]?.isEmpty != false {
+            p.baseline["sourceKind"]=1;p.baseline["sourceMirror"]=0
+        } else {
+            p.write("sourceKind",time:time,value:1,ramp:false)
+            p.write("sourceMirror",time:time,value:0,ramp:false)
+        }
+        project=p;dirty=true;c.setVisualFile(url);cameraTakeProblem=nil
+        apply(at:time);ui?.refresh()
+    }
+    func visualSelectionChanged(_ kind:Int) {
+        guard active,!updating,!busy,!running, var p=project else {return}
+        let k=Float(max(0,min(2,kind)))
+        if abs(p.value("sourceKind",at:time)-k)>0.0001 {
+            if time<0.005 && p.tracks["sourceKind"]?.isEmpty != false {p.baseline["sourceKind"]=k}
+            else {p.write("sourceKind",time:time,value:k,ramp:false)}
+            project=p;dirty=true
+        }
+        cameraTakeProblem=nil;apply(at:time);ui?.refresh()
+    }
+    private func applyVisualPreview(_ f:inout AutomationFrame) {
+        // Armed playback captures a new webcam take. Unarmed playback uses the
+        // exact recorded interval. Paused regions without a take may audition
+        // the live camera, but never become part of offline export.
+        f.previewLiveCamera=f.visualKind==2 && controls?.renderer.cameraEnabled==true &&
+            (armed || (!running && f.visualSample==nil))
+    }
+    private func finishCameraTake(at t:Double) {
+        guard let writer=cameraWriter else {return}
+        cameraWriter=nil
+        do {
+            if var take=try writer.finish(at:min(duration,max(writer.lastTime,t))),var p=project {
+                take.duration=min(take.duration,max(0,p.duration-take.start))
+                if take.duration>0 {
+                    var takes=p.cameraTakes ?? [];takes.append(take)
+                    p.cameraTakes=takes;project=p;dirty=true
+                }
+            }
+        } catch {
+            cameraTakeProblem=error.localizedDescription
+            controls?.captureStatus.stringValue="Camera take failed: "+error.localizedDescription
+        }
+    }
+    private func captureCameraFrame(at t:Double) {
+        guard let c=controls else {return}
+        let selected=project?.value("sourceKind",at:t) ?? 0
+        guard armed,running,selected==2,c.renderer.cameraEnabled else {
+            finishCameraTake(at:t);return
+        }
+        guard cameraTakeProblem==nil else {return}
+        guard let frame=c.renderer.capture.frame() else {
+            if let writer=cameraWriter {
+                finishCameraTake(at:writer.lastTime+1.0/30.0)
+                cameraTakeProblem="Camera disconnected or timed out. Earlier footage was retained."
+                c.captureStatus.stringValue=cameraTakeProblem ?? ""
+            }
+            return
+        }
+        do {
+            if cameraWriter==nil {
+                cameraWriter=try CameraTakeWriter(folder:takeFolder,start:t,first:frame)
+            }
+            try cameraWriter?.append(frame,at:t)
+        } catch {
+            cameraWriter?.cancel();cameraWriter=nil
+            cameraTakeProblem=error.localizedDescription;c.captureStatus.stringValue="Camera take failed: "+error.localizedDescription
+        }
+    }
     private func restoreAudio() {
         guard let c=controls else {return}
         c.clearAudio()
@@ -4251,13 +4539,13 @@ final class PerformanceRecorder:NSObject {
     }
     func chooseAudio() {
         guard !busy,let c=controls,var p=project else {return}
-        pause()
+        pause();p=project ?? p
         let open=NSOpenPanel();open.allowedContentTypes=[.audio];open.canChooseDirectories=false;open.allowsMultipleSelection=false
         guard open.runModal() == .OK,let url=open.url else {return}
         guard let player=try? AVAudioPlayer(contentsOf:url),player.duration>0,player.duration<=3600 else {
             notice("Audio unavailable","Select a playable audio file up to 60 minutes long.");return
         }
-        let last=p.tracks.values.compactMap{$0.last?.time}.max() ?? 0
+        let last=max(p.tracks.values.compactMap{$0.last?.time}.max() ?? 0,p.cameraTakes?.map{$0.end}.max() ?? 0)
         guard last<=player.duration else {notice("Audio is too short","Choose a file long enough to retain all recorded events, or delete later events first.");return}
         guard c.installAudio(url) else {notice("Audio unavailable","The selected file could not be opened.");return}
         p.audioPath=url.path;p.duration=player.duration;project=p;dirty=true
@@ -4273,25 +4561,29 @@ final class PerformanceRecorder:NSObject {
         player.currentTime=time;player.numberOfLoops=looping ? -1 : 0
         guard player.play() else {notice("Audio unavailable","Unable to play the file.");return}
         running=true;c.renderer.audioIsPlaying=true;c.audioPlayButton.title="PAUSE"
+        cameraTakeProblem=nil
+        captureCameraFrame(at:time)
+        apply(at:time)
         lastTouch=[:];ui?.refresh()
     }
     func pause() {
         guard let c=controls else {return}
         if running,let player=c.audioPlayer,player.isPlaying {time=min(duration,max(0,player.currentTime))}
         c.audioPlayer?.pause();running=false;c.renderer.audioIsPlaying=false;c.audioPlayButton.title="PLAY"
+        finishCameraTake(at:time)
         if active {captureChange();apply(at:time)}
         lastTouch=[:];ui?.refresh()
     }
     func toggleArm() {
         guard active,!busy else {return}
-        if armed {captureChange();armed=false;lastTouch=[:]}
+        if armed {captureChange();armed=false;finishCameraTake(at:clock());lastTouch=[:];apply(at:clock())}
         else {
             if !audioReady {notice("Choose or relink audio","Recording requires an audio file.");return}
-            armed=true
+            armed=true;cameraTakeProblem=nil
             let actual=controls?.automationValues() ?? [:]
             lastValues=project?.values(at:clock()) ?? actual
             lastPhysical=[:];lastTouch=[:]
-            captureChange()
+            captureChange();captureCameraFrame(at:clock());apply(at:clock())
         }
         ui?.refresh()
     }
@@ -4339,6 +4631,7 @@ final class PerformanceRecorder:NSObject {
             if let analysis=c.renderer.audioAnalysis,audioReady {
                 let b=analysis.at(now);f.params.audioVolume=b.0;f.params.audioBass=b.1;f.params.audioMid=b.2;f.params.audioTreble=b.3
             }
+            applyVisualPreview(&f)
             c.renderer.recordedFrame=f;lastValues=v
             return
         }
@@ -4371,6 +4664,7 @@ final class PerformanceRecorder:NSObject {
         if let analysis=c.renderer.audioAnalysis,audioReady {
             let b=analysis.at(t);f.params.audioVolume=b.0;f.params.audioBass=b.1;f.params.audioMid=b.2;f.params.audioTreble=b.3
         }
+        applyVisualPreview(&f)
         c.renderer.audioTime=t;c.renderer.recordedFrame=f
         updating=false
     }
@@ -4379,12 +4673,15 @@ final class PerformanceRecorder:NSObject {
         if running {
             if let player=c.audioPlayer,player.isPlaying {
                 let now=player.currentTime
-                if now<time-0.25 {lastTouch=[:];c.renderer.liquidSimulation.reset();c.renderer.frameRenderer.resetHistory()}
+                if now<time-0.25 {
+                    finishCameraTake(at:time);lastTouch=[:]
+                    c.renderer.liquidSimulation.reset();c.renderer.frameRenderer.resetHistory()
+                }
                 time=min(duration,max(0,now))
             } else {
-                time=duration;running=false;c.renderer.audioIsPlaying=false;c.audioPlayButton.title="PLAY";armed=false
+                time=duration;finishCameraTake(at:time);running=false;c.renderer.audioIsPlaying=false;c.audioPlayButton.title="PLAY";armed=false
             }
-            captureChange();apply(at:time)
+            captureChange();captureCameraFrame(at:time);apply(at:time)
         } else if armed {captureChange()}
         let now=ProcessInfo.processInfo.systemUptime
         if now-lastDraw>0.030 {lastDraw=now;ui?.refresh()}
@@ -4420,6 +4717,8 @@ final class PerformanceRecorder:NSObject {
         guard a.runModal() == .alertFirstButtonReturn else {return}
         p=project ?? p;p.tracks.removeValue(forKey:lane);project=p;dirty=true;apply(at:time);ui?.refresh()
     }
+    func refreshVisualPreview() {if active && !running && !busy {apply(at:time)}}
+    func chooseVideoSource() {controls?.chooseVisualMovie(nil)}
     func exportVideo() {
         guard !busy,audioReady else {notice("Audio missing","Relink the soundtrack before exporting the recording.");return}
         pause();armed=false;controls?.exportVideo(NSButton())
@@ -4479,6 +4778,8 @@ private final class RecordingWave:RecordingSurface {
         liveCardColor.setFill();NSBezierPath(rect:bounds).fill()
         recText("AUDIO",NSRect(x:14,y:6,width:gutter-24,height:20),.white,12,.bold)
         recText(recorder?.audioName ?? "",NSRect(x:14,y:27,width:gutter-24,height:24),liveMuted,12)
+        recText("VIDEO",NSRect(x:14,y:62,width:68,height:21),.white,12,.bold)
+        recText(recorder?.visualName ?? "",NSRect(x:82,y:62,width:gutter-88,height:21),liveMuted,11)
         let chart=NSRect(x:gutter,y:0,width:chartWidth,height:bounds.height)
         NSGraphicsContext.saveGraphicsState();NSBezierPath(rect:chart).addClip()
         gridLines(0,bounds.height,labels:true)
@@ -4503,6 +4804,30 @@ private final class RecordingWave:RecordingSurface {
             }
             recBlue.withAlphaComponent(0.9).setStroke();cachedWave?.stroke()
         } else {cachedAnalysis=nil;cachedWave=nil;recText("Audio not linked",NSRect(x:gutter+12,y:30,width:chartWidth-24,height:20),liveMuted,14)}
+        // A source strip follows the same timeline clock as the soundtrack.
+        // File intervals are cyan; captured raw camera clips are violet.
+        let rowY:CGFloat=64
+        NSColor(white:1,alpha:0.09).setFill();NSBezierPath(rect:NSRect(x:gutter,y:rowY,width:chartWidth,height:24)).fill()
+        if let p=recorder?.project {
+            let marks=([0.0]+(p.tracks["sourceKind"] ?? []).map{$0.time}+[p.duration]).sorted()
+            if p.visualFilePath != nil {
+                for i in 0..<max(0,marks.count-1) where p.value("sourceKind",at:marks[i])==1 {
+                    let a=max(rangeStart,marks[i]),b=min(rangeStart+rangeDuration,marks[i+1])
+                    if b>a {liveAccent.withAlphaComponent(0.55).setFill();NSBezierPath(rect:NSRect(x:x(a),y:rowY+2,width:max(1,x(b)-x(a)),height:20)).fill()}
+                }
+            }
+            let violet=NSColor(deviceRed:0.67,green:0.40,blue:0.96,alpha:0.85)
+            for take in p.cameraTakes ?? [] {
+                let a=max(rangeStart,take.start),b=min(rangeStart+rangeDuration,take.end)
+                if b>a {
+                    violet.setFill();NSBezierPath(rect:NSRect(x:x(a),y:rowY+2,width:max(1,x(b)-x(a)),height:20)).fill()
+                }
+            }
+            if let interval=recorder?.currentCameraInterval {
+                let a=max(rangeStart,interval.0),b=min(rangeStart+rangeDuration,interval.1)
+                if b>a {recRed.setFill();NSBezierPath(rect:NSRect(x:x(a),y:rowY+2,width:max(1,x(b)-x(a)),height:20)).fill()}
+            }
+        }
         playhead(0,bounds.height)
         NSGraphicsContext.restoreGraphicsState()
     }
@@ -4643,7 +4968,7 @@ private final class RecordingWorkspace:NSView {
         pointTime.target=self;pointTime.action=#selector(commitEditor(_:))
         pointValue.target=self;pointValue.action=#selector(commitEditor(_:))
         projectPopup.target=self;projectPopup.action=#selector(loadSelection(_:))
-        filter.addItems(withTitles:["Recorded tracks","All parameters","Motion","Colour","Halftone","3D","Liquid","Post FX"])
+        filter.addItems(withTitles:["Recorded tracks","All parameters","Motion","Colour","Halftone","3D","Liquid","Post FX","Video"])
         filter.selectItem(at:1);filter.target=self;filter.action=#selector(filterChanged(_:))
         for s in [zoom,pan] {s.target=self;s.action=#selector(viewChanged(_:));s.isContinuous=true}
         valueSlider.target=self;valueSlider.action=#selector(valueChanged(_:));valueSlider.isContinuous=true
@@ -4657,6 +4982,7 @@ private final class RecordingWorkspace:NSView {
             LivePadButton("Import",titleSize:13,onTap:{[weak recorder] _ in recorder?.importProject()}),
             LivePadButton("Export",titleSize:13,onTap:{[weak recorder] _ in recorder?.exportProject()}),
             LivePadButton("Audio",titleSize:13,onTap:{[weak recorder] _ in recorder?.chooseAudio()}),
+            LivePadButton("Source",titleSize:13,onTap:{[weak recorder] _ in recorder?.chooseVideoSource()}),
             LivePadButton("Video…",titleSize:13,onTap:{[weak recorder] _ in recorder?.exportVideo()})]
         transport=[
             LivePadButton("|◀",titleSize:13,onTap:{[weak recorder] _ in recorder?.seek(0)}),
@@ -4672,7 +4998,7 @@ private final class RecordingWorkspace:NSView {
             LivePadButton("Delete key",titleSize:13,onTap:{[weak self] _ in self?.deleteKey()}),
             LivePadButton("Clear",titleSize:13,onTap:{[weak self] _ in self?.clearTrack()})]
         for b in projectButtons+transport+editorButtons {addSubview(b)}
-        let hints=["New project","Save project","Delete saved project","Import project JSON","Export project JSON","Choose or relink soundtrack","Export recording video: settings, codec and quality"]
+        let hints=["New project","Save project","Delete saved project","Import project JSON","Export project JSON","Choose or relink soundtrack","Choose or relink visual movie file","Export recording video: settings, codec and quality"]
         for (i,b) in projectButtons.enumerated() {b.toolTip=hints[i]}
         editorButtons[3].toolTip="Clear all keyframes in this track"
         tracks.onSelect={ [weak self] k,id in
@@ -4694,12 +5020,13 @@ private final class RecordingWorkspace:NSView {
         // First strip: project management. All actions stay visible at 820 pt.
         let selectorWidth=min(230,max(138,usable*0.21))
         projectPopup.frame=NSRect(x:margin,y:6,width:selectorWidth,height:row)
-        let projectWidth=max(1,(usable-selectorWidth-gap*9)/9)
+        let actionCount=CGFloat(projectButtons.count+2)
+        let projectWidth=max(1,(usable-selectorWidth-gap*actionCount)/actionCount)
         for (i,b) in projectButtons.enumerated() {
             b.frame=NSRect(x:margin+selectorWidth+gap+CGFloat(i)*(projectWidth+gap),y:6,width:projectWidth,height:row)
         }
-        placement.frame=NSRect(x:margin+selectorWidth+gap+7*(projectWidth+gap),y:6,width:projectWidth,height:row)
-        exitRecording.frame=NSRect(x:margin+selectorWidth+gap+8*(projectWidth+gap),y:6,width:projectWidth,height:row)
+        placement.frame=NSRect(x:margin+selectorWidth+gap+CGFloat(projectButtons.count)*(projectWidth+gap),y:6,width:projectWidth,height:row)
+        exitRecording.frame=NSRect(x:margin+selectorWidth+gap+CGFloat(projectButtons.count+1)*(projectWidth+gap),y:6,width:projectWidth,height:row)
         // Second strip: transport and persistent timecode.
         let timeWidth=min(205,max(150,usable*0.24))
         let tw=max(1,(usable-timeWidth-gap*7)/7)
@@ -4717,9 +5044,9 @@ private final class RecordingWorkspace:NSView {
         pan.frame=NSRect(x:x,y:85,width:sliderWidth,height:28);x+=sliderWidth+8
         projectInfo.frame=NSRect(x:x,y:90,width:max(1,w-margin-x),height:20)
         // Full-width audio waveform and tracks share exactly the same horizontal axis.
-        wave.frame=NSRect(x:margin,y:118,width:usable,height:62)
-        let editorY=max(182,h-43)
-        scroll.frame=NSRect(x:margin,y:183,width:usable,height:max(1,editorY-187))
+        wave.frame=NSRect(x:margin,y:118,width:usable,height:92)
+        let editorY=max(212,h-43)
+        scroll.frame=NSRect(x:margin,y:213,width:usable,height:max(1,editorY-217))
         // One compact editing row, no extra inspector or third window.
         let selectedWidth=min(158,max(112,usable*0.16))
         let fieldWidth:CGFloat=65
@@ -4753,7 +5080,7 @@ private final class RecordingWorkspace:NSView {
     @objc private func filterChanged(_ sender:NSPopUpButton) {updateLanes();scroll.contentView.scroll(to:.zero);refresh()}
     private func updateLanes() {
         let selection=filter.indexOfSelectedItem
-        let groups=["Motion","Colour","Halftone","3D","Liquid","Post FX"]
+        let groups=["Motion","Colour","Halftone","3D","Liquid","Post FX","Video"]
         let list:[AutomationLane]
         if selection==0 {list=automationLanes.filter{recorder?.project?.tracks[$0.key]?.isEmpty==false || $0.key==key}}
         else if selection>=2 && selection-2<groups.count {list=automationLanes.filter{$0.group==groups[selection-2]}}
@@ -4784,7 +5111,8 @@ private final class RecordingWorkspace:NSView {
     func refresh() {
         guard let r=recorder else {return}
         let p=r.project
-        projectInfo.stringValue=(p?.name ?? "Untitled")+(r.dirty ? "  • Unsaved" : "")
+        projectInfo.stringValue=r.cameraTakeProblem != nil ? "Camera take failed" : (p?.name ?? "Untitled")+(r.dirty ? "  • Unsaved" : "")
+        projectInfo.toolTip=r.cameraTakeProblem ?? p?.name
         timeLabel.stringValue=recClock(r.time)+" / "+recClock(r.duration)
         timeLabel.toolTip=r.audioReady ? r.audioName : "Audio not linked · "+r.audioName
         exitRecording.isEnabled = !r.busy
@@ -4793,8 +5121,8 @@ private final class RecordingWorkspace:NSView {
         transport[6].present("Loop",selected:r.looping,enabled:!r.busy)
         for (i,b) in transport.enumerated() where i != 2 && i != 5 && i != 6 {b.isEnabled = !r.busy}
         projectButtons[2].isEnabled=projectPopup.indexOfSelectedItem>0 && !r.busy
-        projectButtons[6].present(r.busy ? "\(r.exportPercent)%" : "Video…",enabled:r.audioReady && !r.busy)
-        for i in [0,1,3,4,5] {projectButtons[i].isEnabled = !r.busy}
+        projectButtons[7].present(r.busy ? "\(r.exportPercent)%" : "Video…",enabled:r.audioReady && !r.busy)
+        for i in [0,1,3,4,5,6] {projectButtons[i].isEnabled = !r.busy}
         projectPopup.isEnabled = !r.busy
         updateLanes()
         if abs(tracks.rangeDuration-r.duration/max(1,zoom.doubleValue))>0.0001 {updateRange()}
@@ -4961,6 +5289,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         timelinePlacement.target=controls;timelinePlacement.keyEquivalentModifierMask=[.command,.shift]
         viewMenu.addItem(timelinePlacement)
         viewMenu.addItem(.separator())
+        let loadVisual=NSMenuItem(title:"Choose Visual Video…",action:#selector(Controls.chooseVisualMovie(_:)),keyEquivalent:"")
+        loadVisual.target=controls;viewMenu.addItem(loadVisual)
         let fullscreen=NSMenuItem(title:"Toggle Output Full Screen",action:#selector(NSWindow.toggleFullScreen(_:)),keyEquivalent:"f")
         fullscreen.target=window;fullscreen.keyEquivalentModifierMask=[.command,.control]
         viewMenu.addItem(fullscreen)

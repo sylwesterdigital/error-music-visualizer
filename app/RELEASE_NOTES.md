@@ -1,6 +1,17 @@
-# Error 0.1.4
+# Error 0.1.5
 
-Native macOS release with in-app software updates.
+Music-synchronized visual sources for the Studio and live performance workflow.
+
+## Visual source tracks
+
+- Open a Studio project with the webcam active. Live microphone input stops in Studio so loaded music remains the transport and reactivity source.
+- Link a macOS-readable movie through Studio's Source button or the Inputs tab. Its visual frames follow the music clock; its own audio is ignored.
+- Procedural only, movie file and webcam/takes source modes; raw video, shader distortion, shader screen overlay, combined warp/overlay, mirror, blend and looping.
+- Video-specific automation lanes, a video strip aligned to the audio waveform, and raw H.264 camera takes when armed and playing. Pausing/seeking/disarming finalizes a take; later takes have priority over overlapping earlier footage.
+- Camera takes and linked movies use the same Metal renderer in preview and offline export; no live camera resampling in a saved-project render. Gaps without a recorded camera take use the procedural shader.
+- Project JSON remains backward compatible and links media paths. Camera files stay in Application Support/Error/Video Takes; moving JSON alone does not copy source media.
+- Preview movie decoding uses a coalescing worker; offline export reads independently by timestamp. The native smoke test uses rendered synthetic video to test media decoding, raw take encoding and source-switching export.
+
 
 ## Release build fix
 

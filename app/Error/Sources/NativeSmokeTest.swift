@@ -70,6 +70,76 @@ enum NativeSmokeTest {
                 throw NSError(domain:"ErrorSmoke",code:5,userInfo:[NSLocalizedDescriptionKey:"Native export missing expected video, audio, resolution, FPS or duration"])
             }
             print("PASS: Export settings, Metal pipeline, native MP4 encoder and AAC soundtrack")
+            // Use the tiny rendered fixture as synthetic camera pixels. No
+            // camera permission, network, or copyrighted music is involved.
+            let decoder=VisualMovieReader(device:device)
+            let decoded=try decoder.frame(VisualSample(url:output,time:0.05,loop:true))
+            let looped=try decoder.frame(VisualSample(url:output,time:0.65,loop:true))
+            guard decoded.texture.width==128,looped.texture.height==128 else {
+                throw VisualMediaError.invalid("Visual video decoder smoke test failed")
+            }
+            let camera=try CameraTakeWriter(folder:folder,start:0.10,first:decoded)
+            for i in 0..<6 {
+                let time=Double(i)/30.0
+                let f=try decoder.frame(VisualSample(url:output,time:time,loop:false))
+                let readyDeadline=Date().addingTimeInterval(5)
+                var accepted=false
+                repeat {
+                    accepted=try camera.append(f,at:0.10+time)
+                    if !accepted {Thread.sleep(forTimeInterval:0.01)}
+                } while !accepted && Date()<readyDeadline
+                guard accepted else {throw VisualMediaError.invalid("Camera take encoder did not accept the fixture frame")}
+            }
+            guard let take=try camera.finish(at:0.30) else {throw VisualMediaError.invalid("Camera take fixture was empty")}
+            let raw=AVURLAsset(url:URL(fileURLWithPath:take.path))
+            guard !raw.tracks(withMediaType:.video).isEmpty,raw.tracks(withMediaType:.audio).isEmpty else {
+                throw VisualMediaError.invalid("Camera take must contain only video")
+            }
+            var project=AutomationProject(name:"Visual smoke",audioPath:audioURL.path,duration:0.6,
+                                          baseline:["sourceKind":1,"sourceWarp":1,"sourceMirror":0,"sourceMix":0.8],
+                                          visualFilePath:output.path,cameraTakes:[take])
+            project.write("sourceKind",time:0.12,value:2,ramp:false)
+            project.write("sourceKind",time:0.32,value:1,ramp:false)
+            project.write("sourceOverlay",time:0.36,value:1,ramp:false)
+            project.write("sourceWarp",time:0.48,value:0,ramp:false)
+            // A prior-format project has neither optional visual field.
+            let legacy=AutomationProject(name:"Legacy",audioPath:audioURL.path,duration:0.6,baseline:["mode":8])
+            let legacyDecoded=try JSONDecoder().decode(AutomationProject.self,from:JSONEncoder().encode(legacy))
+            guard legacyDecoded.validated()?.frame(at:0.1).params.sourceMode==0 else {
+                throw VisualMediaError.invalid("Legacy project decoding changed")
+            }
+            // Newest overlapping camera take is chosen; the original remains on disk.
+            var overlap=project
+            overlap.cameraTakes=(overlap.cameraTakes ?? [])+[CameraTake(path:"/tmp/second-take.mov",start:0.18,duration:0.06)]
+            guard overlap.frame(at:0.20).visualSample?.url.lastPathComponent=="second-take.mov" else {
+                throw VisualMediaError.invalid("Camera retake ordering incorrect")
+            }
+            let encoded=try JSONEncoder().encode(project)
+            guard let reopened=try JSONDecoder().decode(AutomationProject.self,from:encoded).validated(),
+                  reopened.frame(at:0.05).visualSample?.url==output,
+                  reopened.frame(at:0.20).visualSample?.url.path==take.path,
+                  reopened.frame(at:0.40).params.sourceMode==5,
+                  reopened.frame(at:0.50).params.sourceMode==4,
+                  reopened.frame(at:0.31).visualSample==nil else {
+                throw VisualMediaError.invalid("Visual source timeline or project persistence failed")
+            }
+            let visualOutput=folder.appendingPathComponent("visual-smoke.mp4")
+            finished=false;failure=nil
+            VideoExporter.render(device:device,pipelines:pipelines,settings:params,liquidSettings:LiquidSettings(),
+                                 geometry:GeometrySettings(),postFX:PostFXSettings(),capture:nil,microphone:false,
+                                 width:128,height:128,fps:20,duration:0.6,url:visualOutput,audioURL:audioURL,
+                                 fadeSeconds:0,fadeColor:.black,project:reopened,encoding:avc,
+                                 progress:{_ in},completion:{error in failure=error;finished=true})
+            let visualDeadline=Date().addingTimeInterval(180)
+            while !finished && Date()<visualDeadline {_=RunLoop.current.run(mode:.default,before:Date().addingTimeInterval(0.05))}
+            if !finished {VideoExporter.cancel();throw VisualMediaError.invalid("Visual-source export smoke test timed out")}
+            if let failure=failure {throw VisualMediaError.invalid(failure)}
+            let visualResult=AVURLAsset(url:visualOutput)
+            guard visualResult.tracks(withMediaType:.video).count==1,visualResult.tracks(withMediaType:.audio).count==1,
+                  abs(CMTimeGetSeconds(visualResult.duration)-0.6)<0.11 else {
+                throw VisualMediaError.invalid("Visual-source export did not preserve the soundtrack or duration")
+            }
+            print("PASS: Linked movie, raw camera take, persisted visual timeline, shader overlay and music-synced export")
             return 0
         } catch {
             fputs("SELF-TEST FAILED: \(error.localizedDescription)\n",stderr)

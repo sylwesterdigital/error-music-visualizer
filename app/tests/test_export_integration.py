@@ -37,13 +37,13 @@ class ExportIntegrationTests(unittest.TestCase):
         s=(SOURCE/"NativeSmokeTest.swift").read_text()
         for item in ('encoding:avc','track.naturalSize.width','track.naturalSize.height','track.nominalFrameRate','result.duration','custom.bitRate','pro.codec.fileType','request.frameCount'):
             self.assertIn(item,s)
-    def test_shader_unchanged_by_export(self):
+    def test_original_procedural_functions_unchanged(self):
         import hashlib
         source=(SOURCE/"main.swift").read_text()
-        shader=re.search(r'let shader = #"""(.*?)"""#',source,re.S)[1]
+        shader=re.search(r'float hash2\(float2 p\)(.*?)float3 sourceColor',source,re.S)[0].rsplit('float3 sourceColor',1)[0]
         self.assertEqual(hashlib.sha256(shader.encode()).hexdigest(),SHADER_SHA)
 
-# Preserve the original v34 renderer through the export-only release.
-SHADER_SHA="ffbe72ed1b448c772ae2c21f07dae9193bf98ef5f0ee860e5f099d564660ff7b"
+# Preserve the original procedural field while extending the visual compositor.
+SHADER_SHA="38694c86fcd6a028ecba3fcf4a13ba0973267269a0b87977667d8298ad17aaa3"
 
 if __name__=="__main__":unittest.main()
