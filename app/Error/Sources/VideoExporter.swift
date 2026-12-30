@@ -39,20 +39,27 @@ final class VideoExporter {
         try checkCancellation()
         guard writer.status == .completed else {throw ExportFailure(message:writer.error?.localizedDescription ?? "Video writer did not finish")}
     }
-    private static func exportAsset(_ session:AVAssetExportSession,to url:URL,type:AVFileType,range:CMTimeRange?=nil) throws {
+    private static func exportAsset(_ session:AVAssetExportSession,to url:URL,type:AVFileType,range:CMTimeRange?=nil,progress:((Double)->Void)?=nil) throws {
         guard session.supportedFileTypes.contains(type) else {throw ExportFailure(message:"The selected media cannot be exported to \(type.rawValue)")}
         session.outputURL=url;session.outputFileType=type
         session.shouldOptimizeForNetworkUse=true
         if let range=range {session.timeRange=range}
         let done=DispatchSemaphore(value:0)
         session.exportAsynchronously {done.signal()}
+        var lastProgress=0.0
         while done.wait(timeout:.now()+0.1) == .timedOut {
             if isCancelled() {session.cancelExport();throw ExportFailure(message:"Export cancelled")}
+            let value=Double(session.progress)
+            if value.isFinite {
+                lastProgress=min(1,max(lastProgress,value))
+                progress?(lastProgress)
+            }
         }
         try checkCancellation()
         guard session.status == .completed else {throw ExportFailure(message:session.error?.localizedDescription ?? "AVFoundation media export failed")}
+        progress?(1)
     }
-    private static func mergeAudio(videoURL:URL,audioURL:URL,finalURL:URL,scratch:URL,fileType:AVFileType) throws {
+    private static func mergeAudio(videoURL:URL,audioURL:URL,finalURL:URL,scratch:URL,fileType:AVFileType,progress:@escaping(Double)->Void) throws {
         try checkCancellation()
         let video=AVURLAsset(url:videoURL)
         let audio=AVURLAsset(url:audioURL)
@@ -69,7 +76,7 @@ final class VideoExporter {
         guard let target=audioOnly.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid) else {throw ExportFailure(message:"Cannot prepare soundtrack")}
         try target.insertTimeRange(CMTimeRange(start:sourceAudio.timeRange.start,duration:audioLength),of:sourceAudio,at:.zero)
         guard let encode=AVAssetExportSession(asset:audioOnly,presetName:AVAssetExportPresetAppleM4A) else {throw ExportFailure(message:"Cannot create AAC encoder")}
-        try exportAsset(encode,to:aacURL,type:.m4a)
+        try exportAsset(encode,to:aacURL,type:.m4a,progress:{progress(0.92+0.04*$0)})
         let aac=AVURLAsset(url:aacURL)
         guard let aacTrack=aac.tracks(withMediaType:.audio).first else {throw ExportFailure(message:"AAC encoder produced no audio")}
         let composition=AVMutableComposition()
@@ -82,7 +89,7 @@ final class VideoExporter {
         let length=CMTimeMinimum(duration,aacTrack.timeRange.duration)
         try a.insertTimeRange(CMTimeRange(start:aacTrack.timeRange.start,duration:length),of:aacTrack,at:.zero)
         guard let mux=AVAssetExportSession(asset:composition,presetName:AVAssetExportPresetPassthrough) else {throw ExportFailure(message:"Cannot mux video and soundtrack")}
-        try exportAsset(mux,to:finalURL,type:fileType,range:CMTimeRange(start:.zero,duration:duration))
+        try exportAsset(mux,to:finalURL,type:fileType,range:CMTimeRange(start:.zero,duration:duration),progress:{progress(0.96+0.03*$0)})
     }
 
     static func render(device:MTLDevice,pipelines:FramePipelines,settings:Params,
@@ -240,9 +247,13 @@ final class VideoExporter {
                 writer.endSession(atSourceTime:CMTime(value:Int64(total),timescale:Int32(fps)))
                 videoInput.markAsFinished()
                 try finalize(writer)
+                DispatchQueue.main.async {progress(0.92)}
                 if let soundtrack=microphone ? microphoneURL : audioURL {
-                    try mergeAudio(videoURL:intermediate,audioURL:soundtrack,finalURL:finalURL,scratch:scratch,fileType:fileType)
+                    try mergeAudio(videoURL:intermediate,audioURL:soundtrack,finalURL:finalURL,scratch:scratch,fileType:fileType,progress:{value in
+                        DispatchQueue.main.async {progress(value)}
+                    })
                 } else {try FileManager.default.moveItem(at:intermediate,to:finalURL)}
+                DispatchQueue.main.async {progress(0.99)}
                 try checkCancellation()
                 if FileManager.default.fileExists(atPath:url.path) {
                     _=try FileManager.default.replaceItemAt(url,withItemAt:finalURL)

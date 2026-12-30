@@ -2,13 +2,13 @@
 
 A native macOS Metal music visualizer and live performance recording instrument by Sylwester Digital.
 
-**Version 0.1.5** extends the native macOS application: a separate output window, responsive performance controls, and a dockable or independent audio-synchronized recording timeline.
+**Version 0.1.6** adds always-visible detached export progress and prominent transport controls to the native macOS application: a separate output window, responsive performance controls, and a dockable or independent audio-synchronized recording timeline.
 
 Studio and live video export share a dedicated dialog for resolution, duration, frame rate, codec and bitrate. Choose H.264 or HEVC MP4 for distribution, or ProRes MOV for editing.
 
 ## Install
 
-Download the notarized `Error-0.1.5-universal.dmg` from [GitHub Releases](https://github.com/sylwesterdigital/error-music-visualizer/releases). Open the disk image and drag Error into Applications. The app requires macOS 13 or later and a Metal-compatible Mac. No compiler, Python, FFmpeg or web server is required to use the installed application.
+Download the notarized `Error-0.1.6-universal.dmg` from [GitHub Releases](https://github.com/sylwesterdigital/error-music-visualizer/releases). Open the disk image and drag Error into Applications. The app requires macOS 13 or later and a Metal-compatible Mac. No compiler, Python, FFmpeg or web server is required to use the installed application.
 
 - **D:** detach/reattach live controls.
 - **R:** open the timeline. Dock/Float or **Command–Shift–R** switches its placement.

@@ -1751,6 +1751,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 // A separate, original performance console. The compact overlay remains the
 // authoritative control model, so presets, keyboard changes and both interfaces
 // operate on the exact same renderer, capture devices and export state.
+private let livePlayTint=NSColor(deviceRed:0.12,green:0.67,blue:0.43,alpha:1)
 private let liveAccent=NSColor(deviceRed:0.30,green:0.88,blue:0.77,alpha:1)
 private let liveBackground=NSColor(deviceRed:0.045,green:0.052,blue:0.065,alpha:1)
 private let liveCardColor=NSColor(deviceRed:0.085,green:0.096,blue:0.115,alpha:1)
@@ -1778,8 +1779,9 @@ private final class LivePadButton:NSButton {
     private var tint: NSColor
     private var swatch: Bool
     private let titleSize:CGFloat
-    init(_ title:String,tint:NSColor=liveAccent,swatch:Bool=false,titleSize:CGFloat=16,onTap:((LivePadButton)->Void)?=nil) {
-        self.tint=tint;self.swatch=swatch;self.onTap=onTap;self.titleSize=titleSize
+    private let prominent:Bool
+    init(_ title:String,tint:NSColor=liveAccent,swatch:Bool=false,titleSize:CGFloat=16,prominent:Bool=false,onTap:((LivePadButton)->Void)?=nil) {
+        self.tint=tint;self.swatch=swatch;self.onTap=onTap;self.titleSize=titleSize;self.prominent=prominent
         super.init(frame:.zero)
         setButtonType(.momentaryPushIn)
         isBordered=false
@@ -1804,13 +1806,88 @@ private final class LivePadButton:NSButton {
         paragraph.alignment = .center
         paragraph.lineBreakMode = .byTruncatingTail
         attributedTitle=NSAttributedString(string:text,attributes:[
-            .font:NSFont.systemFont(ofSize:titleSize,weight:.semibold),
+            .font:NSFont.systemFont(ofSize:titleSize,weight:prominent ? .bold : .semibold),
             .foregroundColor:enabled ? NSColor.white : liveMuted.withAlphaComponent(0.50),
             .paragraphStyle:paragraph])
-        let base=selected ? tint.withAlphaComponent(0.38) : (swatch ? tint.withAlphaComponent(0.25) : livePadColor)
+        let base:NSColor
+        if prominent {
+            base=tint.blended(withFraction:selected ? 0.24 : 0.48,of:liveBackground) ?? tint
+        } else {
+            base=selected ? tint.withAlphaComponent(0.38) : (swatch ? tint.withAlphaComponent(0.25) : livePadColor)
+        }
         layer?.backgroundColor=(enabled ? base : liveCardColor).cgColor
-        layer?.borderColor=(selected ? tint : (swatch ? tint.withAlphaComponent(0.70) : NSColor(white:1,alpha:0.08))).cgColor
-        layer?.borderWidth=selected ? 2 : 1
+        layer?.borderColor=(enabled && (selected || prominent) ? tint.withAlphaComponent(selected ? 1 : 0.85) : (swatch && enabled ? tint.withAlphaComponent(0.70) : NSColor(white:1,alpha:0.08))).cgColor
+        layer?.borderWidth=enabled && (selected || prominent) ? 2 : 1
+    }
+}
+
+// One export state, shared by both control-window layouts. It is independent of
+// the legacy status field (which also reports audio and input messages).
+struct ExportActivity:Equatable {
+    enum Phase:Equatable {case rendering, recording, finalizing, saved, failed}
+    var phase:Phase
+    var fileName:String
+    var fraction:Double
+    var active:Bool {phase == .rendering || phase == .recording || phase == .finalizing}
+    var title:String {
+        switch phase {
+        case .rendering:return "Rendering video"
+        case .recording:return "Recording live"
+        case .finalizing:return "Finalizing video / audio"
+        case .saved:return "Export complete"
+        case .failed:return "Export failed"
+        }
+    }
+    var percent:Int {Int(min(1,max(0,fraction))*100)}
+}
+
+// A non-scrolling export readout; it does not depend on the Metal draw loop.
+private final class ExportActivityView:NSView {
+    override var isFlipped:Bool {true}
+    static let height:CGFloat=50
+    private let label=liveLabel("",14,.semibold)
+    private let percent=liveLabel("",16,.bold)
+    private let bar=NSProgressIndicator(frame:.zero)
+    private let clear=LivePadButton("Dismiss",titleSize:12)
+    private var activity:ExportActivity?
+    var onDismiss:(()->Void)?
+    override init(frame:NSRect) {
+        super.init(frame:frame)
+        wantsLayer=true;layer?.cornerRadius=10
+        layer?.backgroundColor=liveCardColor.cgColor
+        layer?.borderWidth=1;layer?.borderColor=liveAccent.withAlphaComponent(0.30).cgColor
+        percent.alignment = .right
+        percent.font=NSFont.monospacedDigitSystemFont(ofSize:16,weight:.bold)
+        bar.style = .bar;bar.isIndeterminate=false;bar.minValue=0;bar.maxValue=1
+        clear.onTap={ [weak self] _ in self?.onDismiss?() }
+        for view in [label,percent,bar,clear] as [NSView] {addSubview(view)}
+        isHidden=true
+    }
+    required init?(coder:NSCoder) {fatalError("Programmatic UI")}
+    // Return true when parent layout needs to make or release space.
+    @discardableResult func update(_ state:ExportActivity?)->Bool {
+        let changed=isHidden != (state==nil)
+        if !changed && activity==state {return false}
+        activity=state;isHidden=state==nil
+        guard let state=state else {return changed}
+        label.stringValue=state.title+"  ·  "+state.fileName
+        label.toolTip=label.stringValue
+        percent.stringValue=state.phase == .failed ? "Failed" : "\(state.percent)%"
+        percent.textColor=state.phase == .failed ? recRed : liveAccent
+        bar.doubleValue=state.fraction
+        clear.isHidden=state.active
+        needsLayout=true
+        return changed
+    }
+    override func layout() {
+        super.layout()
+        let w=bounds.width
+        let showDismiss=activity?.active==false
+        let right:CGFloat=showDismiss ? 100 : 12
+        label.frame=NSRect(x:12,y:5,width:max(1,w-right-86),height:21)
+        percent.frame=NSRect(x:max(12,w-right-78),y:5,width:78,height:21)
+        bar.frame=NSRect(x:12,y:29,width:max(1,w-right-12),height:12)
+        clear.frame=NSRect(x:max(0,w-92),y:8,width:80,height:34)
     }
 }
 
@@ -2127,6 +2204,7 @@ private final class LiveConsole:NSView {
     private let status=liveLabel("",16,.medium)
     private let scroller=NSScrollView(frame:.zero)
     private let timelineDivider=TimelineDivider(frame:.zero)
+    private let exportActivityView=ExportActivityView(frame:.zero)
     private var timelineDock:NSView?
     private var requestedDockHeight:CGFloat=380
     private var resizeOrigin:CGFloat=380
@@ -2151,6 +2229,8 @@ private final class LiveConsole:NSView {
         appearance=NSAppearance(named:.darkAqua)
         status.textColor=liveMuted
         addSubview(header);addSubview(status)
+        addSubview(exportActivityView)
+        exportActivityView.onDismiss={ [weak controls] in controls?.dismissExportActivity() }
         attach.onTap={ [weak controls] _ in controls?.toggleDetached(nil) }
         fullscreen.onTap={ [weak controls] _ in controls?.toggleControlFullScreen(nil) }
         hide.onTap={ [weak controls] _ in controls?.toggleUI(nil) }
@@ -2199,22 +2279,28 @@ private final class LiveConsole:NSView {
         for (i,b) in actions.enumerated() {
             b.frame=NSRect(x:w-22-CGFloat(4-i)*bw-CGFloat(3-i)*8,y:18,width:bw,height:46)
         }
+        let activityHeight:CGFloat=exportActivityView.isHidden ? 0 : ExportActivityView.height+8
+        if !exportActivityView.isHidden {
+            exportActivityView.frame=NSRect(x:22,y:74,width:max(1,w-44),height:ExportActivityView.height)
+        }
         let tw=max(1,(w-44-CGFloat(tabs.count-1)*8)/CGFloat(max(1,tabs.count)))
-        for (i,b) in tabs.enumerated() {b.frame=NSRect(x:22+CGFloat(i)*(tw+8),y:82,width:tw,height:48)}
-        let available=max(0,bounds.height-142)
+        for (i,b) in tabs.enumerated() {b.frame=NSRect(x:22+CGFloat(i)*(tw+8),y:82+activityHeight,width:tw,height:48)}
+        let contentTop=142+activityHeight
+        let available=max(0,bounds.height-contentTop)
         if recordingDockVisible,let dock=timelineDock {
             // Leave useful space above the divider even on a laptop display.
             let dividerHeight:CGFloat=12
-            let maxDock=max(0,available-118-dividerHeight)
+            let reservedControls:CGFloat=exportActivityView.isHidden ? 118 : 64
+            let maxDock=max(0,available-reservedControls-dividerHeight)
             actualDockHeight=min(maxDock,max(302,requestedDockHeight))
             let controlsHeight=max(1,available-actualDockHeight-dividerHeight)
-            scroller.frame=NSRect(x:0,y:142,width:w,height:controlsHeight)
-            timelineDivider.frame=NSRect(x:0,y:142+controlsHeight,width:w,height:dividerHeight)
+            scroller.frame=NSRect(x:0,y:contentTop,width:w,height:controlsHeight)
+            timelineDivider.frame=NSRect(x:0,y:contentTop+controlsHeight,width:w,height:dividerHeight)
             dock.frame=NSRect(x:0,y:timelineDivider.frame.maxY,width:w,height:actualDockHeight)
             dock.needsLayout=true
         } else {
             actualDockHeight=0
-            scroller.frame=NSRect(x:0,y:142,width:w,height:max(1,available))
+            scroller.frame=NSRect(x:0,y:contentTop,width:w,height:max(1,available))
         }
         arrangeCards()
     }
@@ -2271,8 +2357,14 @@ private final class LiveConsole:NSView {
         scroller.reflectScrolledClipView(scroller.contentView)
         refresh()
     }
+    func refreshExportActivity() {
+        if exportActivityView.update(c?.exportActivity) {
+            needsLayout=true;layoutSubtreeIfNeeded()
+        }
+    }
     private func refresh() {
         guard let c=c else {return}
+        refreshExportActivity()
         let mode=max(0,min(c.effects.count-1,c.effectPopup.indexOfSelectedItem))
         let recordingStatus=c.recorder.armed ? "  /  REC ARMED" : (c.recorder.running ? "  /  PLAYBACK" : "")
         let text=c.effects[mode]+"  /  "+(["PROCEDURAL","VIDEO","CAMERA"][max(0,min(2,c.renderer.visualKind))])+(c.exporting ? "  /  EXPORTING" : recordingStatus)
@@ -2306,8 +2398,8 @@ private final class LiveConsole:NSView {
         refreshers.append {b.present(title,selected:source.state == .on,enabled:source.isEnabled)}
         return b
     }
-    private func command(_ title:String,_ source:NSButton,active:@escaping ()->Bool={false},dynamicTitle:(()->String)?=nil)->LivePadButton {
-        let b=LivePadButton(title,onTap:{_ in if source.isEnabled {fireControl(source)}})
+    private func command(_ title:String,_ source:NSButton,active:@escaping ()->Bool={false},dynamicTitle:(()->String)?=nil,prominent:Bool=false,tint:NSColor=liveAccent)->LivePadButton {
+        let b=LivePadButton(title,tint:tint,titleSize:prominent ? 18 : 16,prominent:prominent,onTap:{_ in if source.isEnabled {fireControl(source)}})
         refreshers.append {b.present(dynamicTitle?() ?? title,selected:active(),enabled:source.isEnabled)}
         return b
     }
@@ -2557,7 +2649,7 @@ private final class LiveConsole:NSView {
         let inputs=LiveCard("Live inputs")
         inputs.row([command("Camera",c.cameraButton,active:{c.renderer.cameraEnabled},dynamicTitle:{c.renderer.cameraEnabled ? "Camera ON" : "Start camera"}),
                     command("Microphone",c.microphoneButton,active:{c.renderer.microphoneEnabled},dynamicTitle:{c.renderer.microphoneEnabled ? "Mic ON" : "Start mic"})],56)
-        inputs.row([LivePadButton("Load audio",onTap:{[weak c] b in c?.selectAudio(b)}),command("Play / pause",c.audioPlayButton,active:{c.renderer.audioIsPlaying},dynamicTitle:{c.renderer.audioIsPlaying ? "Pause" : "Play"})],56)
+        inputs.row([LivePadButton("Load audio",onTap:{[weak c] b in c?.selectAudio(b)}),command("Play / pause",c.audioPlayButton,active:{c.renderer.audioIsPlaying},dynamicTitle:{c.renderer.audioIsPlaying ? "Ⅱ Pause" : "▶ Play"},prominent:true,tint:livePlayTint)],56)
         inputs.row([popup(c.visualSourcePopup),command("Video file",c.videoFileButton)],48)
         inputs.row([toggle("Loop audio",c.audioLoopCheckbox),toggle("Video warp",c.cameraDistort)],46)
         inputs.row([toggle("Shader overlay",c.cameraOverlay),toggle("Loop video",c.videoLoopToggle)],46)
@@ -2622,7 +2714,7 @@ private final class LiveConsole:NSView {
         let file=LiveCard("Audio file")
         file.row([LivePadButton("Choose audio file",onTap:{[weak c] b in c?.selectAudio(b)})],60)
         file.row([mirroredText(c.audioPathLabel)],24)
-        file.row([command("Play",c.audioPlayButton,active:{c.renderer.audioIsPlaying},dynamicTitle:{c.renderer.audioIsPlaying ? "Pause" : "Play"})],64)
+        file.row([command("Play",c.audioPlayButton,active:{c.renderer.audioIsPlaying},dynamicTitle:{c.renderer.audioIsPlaying ? "Ⅱ Pause" : "▶ Play"},prominent:true,tint:livePlayTint)],64)
         file.row([toggle("Loop playback",c.audioLoopCheckbox)],53)
         file.row([toggle("Use file duration",c.audioCheckbox)],53)
         file.row([meters(c)],120)
@@ -2648,7 +2740,13 @@ private final class LiveConsole:NSView {
         fade.row([colorField("Fade colour",c.fadeColorWell)],52)
         let render=LiveCard("Record / render")
         render.row([command("Export video…",c.exportButton,dynamicTitle:{c.exporting ? "Rendering…" : "Export video…"})],76)
-        render.row([mirroredText(c.exportStatus)],28)
+        let renderStatus=liveLabel("",14,.medium)
+        renderStatus.textColor=liveMuted
+        refreshers.append {
+            let text=c.exportActivity.map{$0.title+" · "+$0.fileName} ?? c.exportStatus.stringValue
+            if renderStatus.stringValue != text {renderStatus.stringValue=text;renderStatus.toolTip=text}
+        }
+        render.row([renderStatus],28)
         render.row([mirroredText(c.audioPathLabel)],25)
         render.row([mirroredText(c.captureStatus)],25)
         pages.append([output,fade,render])
@@ -2903,6 +3001,16 @@ final class Controls: NSObject {
     var exportStatus = NSTextField(labelWithString: "")
     var exporting = false
     var exportProgress:Double = 0
+    private(set) var exportActivity:ExportActivity?
+    private func publishExportActivity(_ value:ExportActivity?) {
+        exportActivity=value
+        (controlWindow?.contentView as? LiveConsole)?.refreshExportActivity()
+        recorder.refreshExport()
+    }
+    func dismissExportActivity() {
+        guard !exporting else {return}
+        publishExportActivity(nil)
+    }
     var quitAfterExport = false
     var cancelAndQuit = false
     private var previewWasPaused = false
@@ -3243,6 +3351,7 @@ final class Controls: NSObject {
         audioPlayButton = NSButton(title:"PLAY",target:self,action:#selector(toggleAudioPlayback(_:)))
         audioPlayButton.frame = NSRect(x:150,y:146,width:70,height:29)
         audioPlayButton.bezelStyle = .rounded
+        audioPlayButton.bezelColor=livePlayTint
         audioPlayButton.isEnabled = false
         panel.addSubview(audioPlayButton)
         audioLoopCheckbox = NSButton(checkboxWithTitle:"Loop",target:self,action:#selector(audioLoopChanged(_:)))
@@ -3531,7 +3640,7 @@ final class Controls: NSObject {
         microphonePopup.isEnabled=microphoneReady && !renderer.microphoneEnabled && !microphoneDevices.isEmpty
         audioCheckbox.isEnabled = !renderer.microphoneEnabled
         audioCheckbox.title=renderer.microphoneEnabled ? "Mic export uses manual duration" : "Match video duration to audio"
-        audioPlayButton.isEnabled = !renderer.microphoneEnabled && audioPlayer != nil
+        audioPlayButton.isEnabled = !exporting && !renderer.microphoneEnabled && audioPlayer != nil
     }
     @objc func toggleCamera(_ sender:NSButton) {
         guard !exporting,!capturePending else {return}
@@ -3995,6 +4104,7 @@ final class Controls: NSObject {
         audioPlayer?.numberOfLoops = sender.state == .on ? -1 : 0
     }
     @objc func toggleAudioPlayback(_ sender:NSButton) {
+        guard !exporting else {return}
         if recorder.active {recorder.playPause();return}
         guard !renderer.microphoneEnabled,let player = audioPlayer else { return }
         if player.isPlaying {
@@ -4121,8 +4231,7 @@ final class Controls: NSObject {
         defaults.set(request.encoding.customMbps,forKey:"Error.Export.bitrate")
         exportProgress=0
         exporting=true
-        recorder.refreshExport()
-        exportButton.isEnabled=false
+        exportButton.isEnabled=false;audioPlayButton.isEnabled=false
         cameraButton.isEnabled=false;microphoneButton.isEnabled=false
         cameraPopup.isEnabled=false;microphonePopup.isEnabled=false
         videoFileButton.isEnabled=false;visualSourcePopup.isEnabled=false
@@ -4134,6 +4243,7 @@ final class Controls: NSObject {
         let liveMic=performance==nil && renderer.microphoneEnabled
         let live=liveCamera || liveMic
         exportStatus.stringValue=live ? "Recording live · preview paused" : "Rendering 0% · preview paused"
+        publishExportActivity(ExportActivity(phase:live ? .recording : .rendering,fileName:url.lastPathComponent,fraction:0))
         var snapshot=renderer.currentParams(time:0,aspect:Float(w)/Float(h))
         // Offline rendering begins from the selected target preset, not an
         // intermediate blend frozen at the moment Export was clicked.
@@ -4152,13 +4262,19 @@ final class Controls: NSObject {
                              fadeColor:fadeColorWell.color,project:performance,visualFile:linkedMovie,visualFileLoop:renderer.visualFileLoops,
                              encoding:request.encoding,
                              progress:{[weak self] value in
-                                self?.exportProgress=value
-                                self?.exportStatus.stringValue="\(live ? "Recording" : "Rendering") \(Int(value*100))%"
-                                self?.recorder.refreshExport()
+                                guard let self=self,self.exporting else {return}
+                                let fraction=min(1,max(self.exportProgress,value))
+                                self.exportProgress=fraction
+                                let phase:ExportActivity.Phase=fraction>=0.9 ? .finalizing : (live ? .recording : .rendering)
+                                let activity=ExportActivity(phase:phase,fileName:url.lastPathComponent,fraction:fraction)
+                                self.exportStatus.stringValue=activity.title+"  \(activity.percent)%"
+                                self.publishExportActivity(activity)
                              },completion:{[weak self] error in
                                 guard let self=self else{return}
                                 self.exporting=false
-                                self.recorder.refreshExport()
+                                if error==nil {self.exportProgress=1}
+                                let phase:ExportActivity.Phase=error==nil ? .saved : .failed
+                                self.publishExportActivity(ExportActivity(phase:phase,fileName:url.lastPathComponent,fraction:self.exportProgress))
                                 if self.quitAfterExport || self.cancelAndQuit {
                                     (NSApp.delegate as? AppDelegate)?.allowTermination = true
                                     NSApp.terminate(nil)
@@ -4371,6 +4487,8 @@ final class PerformanceRecorder:NSObject {
     }
     var busy:Bool {controls?.exporting==true}
     var exportPercent:Int {Int((controls?.exportProgress ?? 0)*100)}
+    var exportActivity:ExportActivity? {controls?.exportActivity}
+    func dismissExportActivity() {controls?.dismissExportActivity()}
     func refreshExport() {ui?.refresh()}
     private func readProject(_ url:URL)->AutomationProject? {
         guard let size=try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize,size<=80_000_000,
@@ -4940,6 +5058,8 @@ private final class RecordingWorkspace:NSView {
     private let wave=RecordingWave(frame:.zero)
     private let tracks=RecordingTracks(frame:.zero)
     private let scroll=NSScrollView(frame:.zero)
+    private let exportActivityView=ExportActivityView(frame:.zero)
+    private var floating=true
     private var projectButtons:[LivePadButton]=[]
     private let exitRecording=LivePadButton("Exit",titleSize:13)
     private let placement=LivePadButton("Dock",titleSize:13)
@@ -4957,6 +5077,8 @@ private final class RecordingWorkspace:NSView {
         wantsLayer=true;layer?.backgroundColor=liveBackground.cgColor
         appearance=NSAppearance(named:.darkAqua)
         for v in [projectInfo,timeLabel,selectedLabel,projectPopup,filter,zoom,pan,valueSlider,pointTime,pointValue,wave,scroll,zoomLabel,panLabel,exitRecording,placement] as [NSView] {addSubview(v)}
+        addSubview(exportActivityView)
+        exportActivityView.onDismiss={ [weak recorder] in recorder?.dismissExportActivity() }
         projectInfo.textColor=liveMuted
         timeLabel.font=NSFont.monospacedDigitSystemFont(ofSize:15,weight:.medium)
         placement.onTap={ [weak recorder] _ in recorder?.togglePlacement() }
@@ -4987,10 +5109,10 @@ private final class RecordingWorkspace:NSView {
         transport=[
             LivePadButton("|◀",titleSize:13,onTap:{[weak recorder] _ in recorder?.seek(0)}),
             LivePadButton("−5s",titleSize:13,onTap:{[weak recorder] _ in if let r=recorder {r.seek(r.time-5)}}),
-            LivePadButton("▶ Play",titleSize:13,onTap:{[weak recorder] _ in recorder?.playPause()}),
+            LivePadButton("▶ Play",tint:livePlayTint,titleSize:18,prominent:true,onTap:{[weak recorder] _ in recorder?.playPause()}),
             LivePadButton("+5s",titleSize:13,onTap:{[weak recorder] _ in if let r=recorder {r.seek(r.time+5)}}),
             LivePadButton("▶|",titleSize:13,onTap:{[weak recorder] _ in if let r=recorder {r.seek(r.duration)}}),
-            LivePadButton("● Record",tint:recRed,titleSize:13,onTap:{[weak recorder] _ in recorder?.toggleArm()}),
+            LivePadButton("● Record",tint:recRed,titleSize:18,prominent:true,onTap:{[weak recorder] _ in recorder?.toggleArm()}),
             LivePadButton("Loop",titleSize:13,onTap:{[weak recorder] _ in if let r=recorder {r.setLoop(!r.looping)}})]
         editorButtons=[
             LivePadButton("Add key",titleSize:13,onTap:{[weak self] _ in self?.addKey()}),
@@ -5027,26 +5149,42 @@ private final class RecordingWorkspace:NSView {
         }
         placement.frame=NSRect(x:margin+selectorWidth+gap+CGFloat(projectButtons.count)*(projectWidth+gap),y:6,width:projectWidth,height:row)
         exitRecording.frame=NSRect(x:margin+selectorWidth+gap+CGFloat(projectButtons.count+1)*(projectWidth+gap),y:6,width:projectWidth,height:row)
-        // Second strip: transport and persistent timecode.
-        let timeWidth=min(205,max(150,usable*0.24))
-        let tw=max(1,(usable-timeWidth-gap*7)/7)
-        for (i,b) in transport.enumerated() {b.frame=NSRect(x:margin+CGFloat(i)*(tw+gap),y:44,width:tw,height:36)}
-        timeLabel.frame=NSRect(x:w-margin-timeWidth,y:49,width:timeWidth,height:25)
+        // Primary transport: wide, colour-coded Play and Record, compact navigation.
+        let timeWidth=min(195,max(155,usable*0.22))
+        let total=max(1,usable-timeWidth-gap*7)
+        let primaryWidth=min(205,max(125,total*0.245))
+        let smallWidth=max(1,(total-2*primaryWidth)/5)
+        var transportX=margin
+        for (i,b) in transport.enumerated() {
+            let primary=i==2 || i==5
+            let width=primary ? primaryWidth : smallWidth
+            b.frame=NSRect(x:transportX,y:primary ? 43 : 49,width:width,height:primary ? 46 : 34)
+            transportX+=width+gap
+        }
+        timeLabel.frame=NSRect(x:w-margin-timeWidth,y:53,width:timeWidth,height:25)
+        let activityHeight:CGFloat=exportActivityView.isHidden ? 0 : ExportActivityView.height+6
+        if !exportActivityView.isHidden {
+            exportActivityView.frame=NSRect(x:margin,y:94,width:usable,height:ExportActivityView.height)
+        }
+        let filterY:CGFloat=96+activityHeight
         // Third strip: track filter, zoom, horizontal pan, and project name.
         let filterWidth=min(200,max(135,usable*0.22))
         let infoWidth=min(240,max(118,usable*0.23))
         let sliderWidth=max(30,(usable-filterWidth-infoWidth-115)/2)
-        filter.frame=NSRect(x:margin,y:86,width:filterWidth,height:27)
+        filter.frame=NSRect(x:margin,y:filterY,width:filterWidth,height:27)
         var x=margin+filterWidth+8
-        zoomLabel.frame=NSRect(x:x,y:90,width:44,height:20);x+=44
-        zoom.frame=NSRect(x:x,y:85,width:sliderWidth,height:28);x+=sliderWidth+8
-        panLabel.frame=NSRect(x:x,y:90,width:40,height:20);x+=40
-        pan.frame=NSRect(x:x,y:85,width:sliderWidth,height:28);x+=sliderWidth+8
-        projectInfo.frame=NSRect(x:x,y:90,width:max(1,w-margin-x),height:20)
-        // Full-width audio waveform and tracks share exactly the same horizontal axis.
-        wave.frame=NSRect(x:margin,y:118,width:usable,height:92)
-        let editorY=max(212,h-43)
-        scroll.frame=NSRect(x:margin,y:213,width:usable,height:max(1,editorY-217))
+        zoomLabel.frame=NSRect(x:x,y:filterY+4,width:44,height:20);x+=44
+        zoom.frame=NSRect(x:x,y:filterY-1,width:sliderWidth,height:28);x+=sliderWidth+8
+        panLabel.frame=NSRect(x:x,y:filterY+4,width:40,height:20);x+=40
+        pan.frame=NSRect(x:x,y:filterY-1,width:sliderWidth,height:28);x+=sliderWidth+8
+        projectInfo.frame=NSRect(x:x,y:filterY+4,width:max(1,w-margin-x),height:20)
+        // Preserve room for tracks even at minimum height while exporting.
+        let waveTop=filterY+32
+        let waveHeight:CGFloat=exportActivityView.isHidden ? 92 : 68
+        wave.frame=NSRect(x:margin,y:waveTop,width:usable,height:waveHeight)
+        let tracksTop=waveTop+waveHeight+3
+        let editorY=max(tracksTop+1,h-43)
+        scroll.frame=NSRect(x:margin,y:tracksTop,width:usable,height:max(1,editorY-tracksTop-4))
         // One compact editing row, no extra inspector or third window.
         let selectedWidth=min(158,max(112,usable*0.16))
         let fieldWidth:CGFloat=65
@@ -5063,6 +5201,8 @@ private final class RecordingWorkspace:NSView {
         resizeTracks();updateRange()
     }
     func setFloating(_ floating:Bool) {
+        self.floating=floating
+        exportActivityView.update(floating ? recorder?.exportActivity : nil)
         placement.present(floating ? "Dock" : "Float")
         placement.toolTip=floating ? "Dock the timeline below performance controls" : "Detach timeline into its own window"
         needsLayout=true
@@ -5110,6 +5250,7 @@ private final class RecordingWorkspace:NSView {
     }
     func refresh() {
         guard let r=recorder else {return}
+        if exportActivityView.update(floating ? r.exportActivity : nil) {needsLayout=true;layoutSubtreeIfNeeded()}
         let p=r.project
         projectInfo.stringValue=r.cameraTakeProblem != nil ? "Camera take failed" : (p?.name ?? "Untitled")+(r.dirty ? "  • Unsaved" : "")
         projectInfo.toolTip=r.cameraTakeProblem ?? p?.name
@@ -5117,7 +5258,9 @@ private final class RecordingWorkspace:NSView {
         timeLabel.toolTip=r.audioReady ? r.audioName : "Audio not linked · "+r.audioName
         exitRecording.isEnabled = !r.busy
         transport[2].present(r.running ? "Ⅱ Pause" : "▶ Play",selected:r.running,enabled:r.audioReady && !r.busy)
-        transport[5].present(r.armed ? "● Armed" : "● Record",selected:r.armed,enabled:r.audioReady && !r.busy)
+        transport[5].present(r.armed ? (r.running ? "● Recording" : "● Armed") : "● Record",selected:r.armed,enabled:r.audioReady && !r.busy)
+        transport[2].toolTip=r.running ? "Pause playback or recording" : "Play the timeline"
+        transport[5].toolTip=r.armed ? "Disarm recording" : "Arm recording; press Play to begin"
         transport[6].present("Loop",selected:r.looping,enabled:!r.busy)
         for (i,b) in transport.enumerated() where i != 2 && i != 5 && i != 6 {b.isEnabled = !r.busy}
         projectButtons[2].isEnabled=projectPopup.indexOfSelectedItem>0 && !r.busy

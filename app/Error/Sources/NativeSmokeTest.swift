@@ -54,14 +54,25 @@ enum NativeSmokeTest {
             let output=folder.appendingPathComponent("smoke.mp4")
             var finished=false
             var failure:String?
+            var exportProgress:[Double]=[]
             VideoExporter.render(device:device,pipelines:pipelines,settings:params,liquidSettings:LiquidSettings(),
                                  geometry:GeometrySettings(),postFX:PostFXSettings(),capture:nil,microphone:false,
                                  width:128,height:128,fps:20,duration:0.6,url:output,audioURL:audioURL,
-                                 fadeSeconds:0,fadeColor:.black,encoding:avc,progress:{_ in},completion:{error in failure=error;finished=true})
+                                 fadeSeconds:0,fadeColor:.black,encoding:avc,progress:{value in exportProgress.append(value)},completion:{error in failure=error;finished=true})
             let deadline=Date().addingTimeInterval(180)
             while !finished && Date()<deadline {_=RunLoop.current.run(mode:.default,before:Date().addingTimeInterval(0.05))}
             if !finished {VideoExporter.cancel();throw NSError(domain:"ErrorSmoke",code:3,userInfo:[NSLocalizedDescriptionKey:"Export smoke test timed out"])}
             if let failure=failure {throw NSError(domain:"ErrorSmoke",code:4,userInfo:[NSLocalizedDescriptionKey:failure])}
+            guard exportProgress.last==1,
+                  exportProgress.contains(where:{abs($0-0.9)<0.000001}),
+                  exportProgress.contains(where:{abs($0-0.92)<0.000001}),
+                  exportProgress.contains(where:{abs($0-0.96)<0.000001}),
+                  exportProgress.contains(where:{abs($0-0.99)<0.000001}),
+                  zip(exportProgress,exportProgress.dropFirst()).allSatisfy({pair in pair.0<=pair.1+0.000001}),
+                  !ExportActivity(phase:.saved,fileName:"smoke.mp4",fraction:1).active,
+                  ExportActivity(phase:.finalizing,fileName:"smoke.mp4",fraction:0.92).percent==92 else {
+                throw NSError(domain:"ErrorSmoke",code:8,userInfo:[NSLocalizedDescriptionKey:"Export progress lifecycle failed"])
+            }
             let result=AVURLAsset(url:output)
             guard let track=result.tracks(withMediaType:.video).first,!result.tracks(withMediaType:.audio).isEmpty,
                   abs(track.naturalSize.width-128)<0.1,abs(track.naturalSize.height-128)<0.1,

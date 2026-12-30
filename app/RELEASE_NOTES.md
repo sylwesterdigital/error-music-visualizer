@@ -1,6 +1,14 @@
-# Error 0.1.5
+# Error 0.1.6
 
-Music-synchronized visual sources for the Studio and live performance workflow.
+Detached export progress and improved live transport controls.
+
+## Live UI and Studio
+
+- Fixed export progress strip across every Live UI tab, independent of the paused Metal preview.
+- Matching progress strip in the floating timeline; docked timeline shares the Live UI header. Shows filename, percent, rendering/recording/finalizing phase and a dismissible success or failure result.
+- AAC encoding and final mux progress continue beyond the frame-render phase; 100% is published only after the output is committed to disk.
+- Larger green Play/Pause and red Record/Armed/Recording controls in Studio with clear text, icons and distinct active states. Prominent playback buttons in the Perform and Inputs panels.
+- Existing project, webcam, visual-file, preset, export and update workflows are preserved.
 
 ## Visual source tracks
 
