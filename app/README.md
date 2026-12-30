@@ -24,7 +24,7 @@ Prerequisites: full Xcode with its command-line tools selected, Python 3.10+, Gi
 
    If GitHub CLI is not authenticated on this Mac, run `gh auth login --hostname github.com` and authenticate locally. Your SSH agent/account must also be able to push to origin.
 
-3. Put **ERROR_MUSIC_VISUALIZER_RELEASE_v0.1.2.zip** into the repository's `updates/` folder (created by configure). Start:
+3. Put **ERROR_MUSIC_VISUALIZER_RELEASE_v0.1.4.zip** into the repository's `updates/` folder (created by configure). Start:
 
    ```zsh
    ./watch-updates.sh
@@ -34,9 +34,24 @@ Prerequisites: full Xcode with its command-line tools selected, Python 3.10+, Gi
 
 The watcher won't build on Ubuntu. It performs no web deployment or SSH to the Ubuntu server.
 
-## Upgrading from the failed 0.1.0 build
+## Upgrading the release watcher from 1.0.0
 
-If Xcode succeeded and the architecture check reported an unknown architecture for the executable path, move the failed 0.1.0 ZIP out of the incoming queue before starting the watcher. Keep the existing watcher, Keychain profile, local settings, logs and failed job. The watcher processes ZIPs in version order and stops at the first failed ZIP. Run the corrected 0.1.2 build with `./watch-updates.sh --once` after placing the new ZIP in `updates/`.
+Stop the old watcher and replace the root script with the standalone watcher 1.1.0 supplied with the 0.1.4 ZIP. Keep your existing .error-release directory and signing/notary configuration. The script in the root must match the script in the incoming ZIP. If an older failed ZIP is still in updates, resolve or move it out of the queue before adding the new release. Start the updated watcher with:
+
+```zsh
+chmod +x watch-updates.sh
+./watch-updates.sh
+```
+
+## Sparkle in-app updates
+
+The distribution build embeds the official pinned Sparkle 2.11.1 universal framework. The watcher downloads it via GitHub CLI and verifies the SHA-256 from the official Sparkle release asset metadata. The framework and helpers are signed with the existing Developer ID identity. The notarized, stapled .app is archived separately from the DMG for Sparkle. On the first release, the build creates an app-specific EdDSA key in the login Keychain using Sparkle's generate_keys tool; the public key is pinned in .error-release/sparkle/public-key.txt and embedded in the app. Approve the requested Keychain access if macOS prompts. Back up the Sparkle key securely using Sparkle's documented tools; never commit or package the private key. Subsequent builds refuse to replace a missing or changed signing key.
+
+The public appcast lives at https://github.com/sylwesterdigital/error-music-visualizer/releases/latest/download/appcast.xml. This requires public releases; the watcher refuses a private repository rather than changing its visibility or embedding GitHub credentials. Every Sparkle-enabled release uploads an immutable versioned update ZIP, a signed appcast with embedded notes, public signing metadata and eligible delta archives along with the DMG and checksum. From the second Sparkle release onward, the exact preceding published ZIP is retrieved and verified for delta generation. Sparkle can fall back to a full update when no suitable delta exists. The feed is verified by Sparkle's signing tool before publication and checked at the public latest URL after publication. Do not manually edit or overwrite a signed feed or publish an unrelated release as latest.
+
+Install the 0.1.4 DMG once to make the updater available. Thereafter use Error → Check for Updates… or automatic checks (six-hour default). Install/relaunch requires approval and is postponed while the app is busy. Keep a saved project before installing updates. Debug and ad-hoc development builds intentionally omit Sparkle.
+
+See [Sparkle distribution and signing](https://sparkle-project.org/documentation/) and [publishing updates](https://sparkle-project.org/documentation/publishing/).
 
 ## Pipeline and safety
 
@@ -44,8 +59,8 @@ If Xcode succeeded and the architecture check reported an unknown architecture f
 2. Checks for a clean local `main`, expected Git origin, and remote branch/tag conflicts. Existing unmanaged files are not overwritten. A GitHub-generated empty README heading is allowed for the first release.
 3. Builds in a private staging directory with Xcode. The universal executable contains Apple Silicon and Intel slices. Before release, a native smoke test compiles all Metal pipelines and renders an MP4 with a silent AAC test track.
 4. Signs the application with Developer ID and hardened runtime, then submits to Apple, staples and validates the application. Creates a drag-to-Applications DMG, signs, notarizes, staples and verifies the disk image. Generates a SHA-256 checksum after stapling. Notarization must return Accepted for both artifacts.
-5. Only after these checks, applies the source update and commits the exact manifest to `main`. Pushes source and annotated version tag atomically, without force. Creates a GitHub draft release, uploads the DMG and checksum, verifies assets, then publishes it. The DMG is not stored in regular Git history.
-6. Copies the installable DMG and checksum into `dist/`, archives the successful input ZIP in `updates/processed/`, and restarts the watcher if the release contains an updated watcher script.
+5. Only after these checks, applies the source update and commits the exact manifest to `main`. Pushes source and annotated version tag atomically, without force. Creates a GitHub draft release, uploads the DMG, checksum, signed update ZIP, appcast and any deltas, verifies assets, then publishes it. The DMG is not stored in regular Git history.
+6. Copies the installable DMG and checksum into `dist/` and Sparkle assets into `dist/vX.Y.Z/`, archives the successful input ZIP in `updates/processed/`, and restarts the watcher if the release contains an updated watcher script.
 
 The watcher stores logs, per-version staging, notarization responses, transaction journals and optional dSYM archives in `.error-release/`. The local Git exclude file ignores this directory, incoming ZIPs and `dist/`. Failed ZIPs remain in `updates/`; the queue stops at a failed version to avoid passing a failed release. After fixing an issue:
 
@@ -82,4 +97,4 @@ The generated manifest records all source checksums and executable paths. The ve
 
 ## Distribution status
 
-Version 0.1.2 is the first native conversion of the v34 POC. ZIP validation, shell syntax and isolated Git source transaction tests can be run without macOS. Native Xcode compilation, Metal execution, Developer ID signing, Gatekeeper and actual GitHub publishing require your Mac and account; the watcher will not publish if these validations fail.
+Version 0.1.4 adds Sparkle to the native application and keeps the v0.1.2 export controls. The first real upgrade requires a subsequent published release. ZIP validation, shell syntax and isolated Git source transaction tests can be run without macOS. Native Xcode compilation, Metal execution, Developer ID signing, Gatekeeper and actual GitHub publishing require your Mac and account; the watcher will not publish if these validations fail.

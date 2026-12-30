@@ -7,6 +7,9 @@ import Darwin
 import CoreMedia
 import CoreVideo
 import AudioToolbox
+#if ERROR_SPARKLE
+import Sparkle
+#endif
 
 struct Params {
     var time: Float
@@ -4892,6 +4895,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var renderer: Renderer!
     var controls: Controls?
     var allowTermination = false
+#if ERROR_SPARKLE
+    private var updaterController: SPUStandardUpdaterController?
+    private var updateWaitTimer: Timer?
+    private var pendingUpdateInstall: (() -> Void)?
+    @objc private func resumePendingUpdate(_ timer: Timer) {
+        guard !updateBusy else {return}
+        timer.invalidate()
+        updateWaitTimer = nil
+        let install = pendingUpdateInstall
+        pendingUpdateInstall = nil
+        install?()
+    }
+    // Do not let automatic checks interrupt a performance or export.
+    fileprivate var updateBusy: Bool {
+        guard let c = controls else { return false }
+        return c.exporting || c.recorder.armed || c.recorder.running || c.recorder.dirty ||
+            c.audioPlayer?.isPlaying == true || c.renderer.cameraEnabled || c.renderer.microphoneEnabled
+    }
+    @objc private func toggleAutomaticUpdateChecks(_ sender: NSMenuItem) {
+        guard let updater = updaterController?.updater else {return}
+        updater.automaticallyChecksForUpdates = !updater.automaticallyChecksForUpdates
+        sender.state = updater.automaticallyChecksForUpdates ? .on : .off
+    }
+#endif
 
     private func installMenu() {
         guard let controls=controls else {return}
@@ -4901,7 +4928,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let appMenu=NSMenu(title:"Error")
         appItem.submenu=appMenu
         let about=NSMenuItem(title:"About Error",action:#selector(NSApplication.orderFrontStandardAboutPanel(_:)),keyEquivalent:"")
-        about.target=NSApp;appMenu.addItem(about);appMenu.addItem(.separator())
+        about.target=NSApp;appMenu.addItem(about)
+#if ERROR_SPARKLE
+        if let controller = updaterController {
+            let check = NSMenuItem(title:"Check for Updates…", action:#selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent:"")
+            check.target = controller
+            appMenu.addItem(check)
+            let automatic = NSMenuItem(title:"Automatically Check for Updates", action:#selector(toggleAutomaticUpdateChecks(_:)), keyEquivalent:"")
+            automatic.target = self
+            automatic.state = controller.updater.automaticallyChecksForUpdates ? .on : .off
+            appMenu.addItem(automatic)
+        }
+#endif
+        appMenu.addItem(.separator())
         let quit=NSMenuItem(title:"Quit Error",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         quit.target=NSApp
         appMenu.addItem(quit)
@@ -5043,10 +5082,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         view.delegate=renderer
         window.contentView=view
         controls = Controls(renderer: renderer, host: view, device: device)
+#if ERROR_SPARKLE
+        updaterController = SPUStandardUpdaterController(startingUpdater:false, updaterDelegate:self, userDriverDelegate:nil)
+#endif
         installMenu()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps:true)
         if fullscreen == 1 {window.toggleFullScreen(nil)}
+#if ERROR_SPARKLE
+        updaterController?.startUpdater()
+#endif
     }
     func windowWillClose(_ notification: Notification) {
         guard let closing=notification.object as? NSWindow,closing === window else {return}
@@ -5056,6 +5101,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool {true}
 }
+#if ERROR_SPARKLE
+extension AppDelegate: SPUUpdaterDelegate {
+    func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
+        if updateBusy {
+            throw NSError(domain:"com.sylwesterdigital.error.update",code:1,
+                          userInfo:[NSLocalizedDescriptionKey:"Pause playback, disarm recording, save project changes, stop live inputs or finish exporting before checking for updates."])
+        }
+    }
+    func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
+        guard updateBusy else { return false }
+        updateWaitTimer?.invalidate()
+        pendingUpdateInstall = installHandler
+        updateWaitTimer = Timer.scheduledTimer(timeInterval:0.5,target:self,selector:#selector(resumePendingUpdate(_:)),userInfo:nil,repeats:true)
+        return true
+    }
+}
+#endif
 signal(SIGPIPE,SIG_IGN)
 if CommandLine.arguments.contains("--self-test") {
     Darwin.exit(NativeSmokeTest.run())

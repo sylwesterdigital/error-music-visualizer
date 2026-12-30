@@ -10,7 +10,8 @@ from __future__ import annotations
 import argparse, datetime, fcntl, hashlib, json, os, plistlib, re, shlex, shutil, signal, stat, subprocess, sys, tempfile, time, zipfile
 from pathlib import Path
 
-WATCHER_VERSION="1.0.0"
+WATCHER_VERSION="1.1.0"
+SPARKLE_MARKER="app/scripts/sparkle-release.py"
 ROOT=Path(sys.argv[1]).resolve()
 STATE=ROOT/".error-release"
 UPDATES=ROOT/"updates"
@@ -186,7 +187,7 @@ def validate_zip(path,extract=None):
 def identities():
     r=run(["security","find-identity","-v","-p","codesigning"])
     return re.findall(r'([A-Fa-f0-9]{40}) "(Developer ID Application: [^"]+)"',r.stdout)
-def preflight(config):
+def preflight(config,sparkle=False):
     need(sys.platform=="darwin","Release building/signing requires your Mac; Linux is only for ZIP checks")
     for tool in ["git","gh","xcodebuild","xcrun","codesign","security","hdiutil"]:
         need(shutil.which(tool),f"Required tool is missing: {tool}")
@@ -202,6 +203,7 @@ def preflight(config):
     need(r.returncode==0,"GitHub CLI cannot access the target repository; check gh auth status")
     data=json.loads(r.stdout)
     need(data.get("full_name","").casefold()==REPO.casefold(),"Unexpected GitHub repository")
+    if sparkle:need(data.get("private") is False and data.get("visibility","public")=="public","Sparkle needs publicly downloadable GitHub Releases. Repository is not public; no visibility change was made.")
     permissions=data.get("permissions") or {}
     if permissions:need(permissions.get("push") or permissions.get("admin"),"GitHub account does not have push permission")
 def configure(args):
@@ -307,7 +309,7 @@ def install_source(source,manifest,old):
         atomic(ROOT/rel,(source/rel).read_bytes(),mode)
     atomic(ROOT/"manifest.json",(source/"manifest.json").read_bytes(),0o644)
     git("add","-A","--","app","watch-updates.sh","README.md","manifest.json")
-def file_check(artifacts,version):
+def file_check(artifacts,version,source=None,manifest=None):
     name=f"Error-{version}-universal.dmg"
     dmg=artifacts/name;sha=artifacts/(name+".sha256")
     need(dmg.is_file() and sha.is_file() and not dmg.is_symlink() and not sha.is_symlink(),"Build did not produce release assets")
@@ -316,6 +318,16 @@ def file_check(artifacts,version):
     for fname in ["notary-app.json","notary-dmg.json"]:
         data=read_json(artifacts/fname,{})
         need(data.get("status")=="Accepted",f"Missing accepted Apple notarization record: {fname}")
+    if manifest and SPARKLE_MARKER in manifest["files"]:
+        helper=source/SPARKLE_MARKER
+        result=run([sys.executable,helper,"validate","--output",artifacts,"--version",version,"--build",manifest["build"]],cwd=source)
+        names=json.loads(result.stdout)
+        need(isinstance(names,list) and len(names)>=3 and len(names)==len(set(names)),"Invalid Sparkle asset inventory")
+        need({"appcast.xml","sparkle-info.json",f"Error-{version}-update.zip"}<=set(names),"Sparkle release assets missing")
+        for name in names:
+            need(isinstance(name,str) and bool(re.fullmatch(r"[A-Za-z0-9_.-]+",name)) and name not in (".",".."),"Unsafe Sparkle asset name")
+            need((artifacts/name).is_file() and not (artifacts/name).is_symlink(),"Missing Sparkle asset")
+        return dmg,sha,*(artifacts/name for name in names)
     return dmg,sha
 def release_view(tag):
     r=gh("release","view",tag,"--json","isDraft,assets,url,tagName",check=False)
@@ -349,11 +361,21 @@ def publish_release(tag,version,source,assets):
     for local in assets:
         need(local.name in uploaded,f"GitHub upload missing {local.name}")
         need(uploaded[local.name].get("size")==local.stat().st_size,f"Uploaded {local.name} size mismatch")
-        if uploaded[local.name].get("digest"):
-            need(uploaded[local.name]["digest"]=="sha256:"+digest(local),f"Uploaded {local.name} digest mismatch")
+        verify_remote_asset(tag,uploaded[local.name],local)
     if current.get("isDraft"):gh("release","edit",tag,"--draft=false","--latest")
     live=release_view(tag)
     need(live is not None and not live.get("isDraft"),"Release was not published")
+    if any(a.name=="appcast.xml" for a in assets):
+        log("Verify publicly accessible latest Sparkle feed")
+        feed=next(a for a in assets if a.name=="appcast.xml")
+        url=f"https://github.com/{REPO}/releases/latest/download/appcast.xml"
+        with tempfile.TemporaryDirectory(prefix="error-feed-") as tmp:
+            dest=Path(tmp)/"appcast.xml"
+            for attempt in range(6):
+                result=run(["curl","-fLsS","--max-time","30","-o",dest,url],check=False,timeout=40)
+                if result.returncode==0 and dest.is_file() and digest(dest)==digest(feed):break
+                time.sleep(5)
+            else:raise Failure("Release is published but the public latest appcast is not yet available or differs. Retry to verify; published assets will not be overwritten.")
     return live.get("url",f"https://github.com/{REPO}/releases/tag/{tag}")
 def archive_zip(path,sha):
     if not path.exists():return
@@ -375,7 +397,8 @@ def process(path):
     source=job/"source";artifacts=job/"artifacts"
     if transaction and transaction.get("phase")=="published":
         archive_zip(path,checksum);return
-    preflight(config)
+    sparkle=SPARKLE_MARKER in checked["files"]
+    preflight(config,sparkle)
     # Refuse changed source/branch before the long build. Recovery uses the exact same archive and journal.
     git("fetch","--tags","origin",timeout=300)
     if not transaction:
@@ -385,6 +408,7 @@ def process(path):
         if old:
             need(vt(ver)>vt(old["version"]),f"Update {ver} is not newer than {old['version']}")
             need(checked["build"]>old["build"],"Build number must increase")
+            need(SPARKLE_MARKER not in old["files"] or sparkle,"Cannot publish a non-Sparkle release over the public update feed")
         need(remote_tag_commit(tag) is None,f"Version tag {tag} already exists on GitHub")
         need(git("rev-parse","-q","--verify","refs/tags/"+tag,check=False).returncode!=0,f"Local tag {tag} already exists")
         if source.exists():shutil.rmtree(source)
@@ -401,6 +425,7 @@ def process(path):
             need((source/rel).is_file() and digest(source/rel)==expected,f"Staged release file changed: {rel}")
         need(json.loads((source/"manifest.json").read_text())==checked,"Staged manifest changed")
     old=installed_manifest(transaction.get("base"))
+    previous_sparkle=old["version"] if old and SPARKLE_MARKER in old["files"] else ""
     def phase(name,**extra):
         transaction.update(phase=name,**extra);write_json(journal,transaction)
     if transaction["phase"]=="validated":
@@ -415,7 +440,8 @@ def process(path):
         build_log=artifacts/"build.log"
         with build_log.open("w",encoding="utf-8") as out:
             proc=subprocess.Popen(["/bin/bash",str(source/"app/scripts/build-release.sh"),"--output",str(artifacts)],
-                 cwd=source,env={**ENV,"ERROR_SIGN_IDENTITY":config["identity"],"ERROR_NOTARY_PROFILE":config["notary_profile"],"ERROR_PYTHON":sys.executable},
+                 cwd=source,env={**ENV,"ERROR_SIGN_IDENTITY":config["identity"],"ERROR_NOTARY_PROFILE":config["notary_profile"],"ERROR_PYTHON":sys.executable,"ERROR_RELEASE_STATE":str(STATE),
+                 "ERROR_PREVIOUS_SPARKLE_VERSION":previous_sparkle,"ERROR_SPARKLE_PUBLISH":"1"},
                  stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1,start_new_session=True)
             try:
                 for line in proc.stdout:
@@ -427,8 +453,8 @@ def process(path):
                     try:proc.wait(timeout=10)
                     except subprocess.TimeoutExpired:os.killpg(proc.pid,signal.SIGKILL);proc.wait()
                 raise
-        file_check(artifacts,ver);phase("built")
-    assets=file_check(artifacts,ver)
+        file_check(artifacts,ver,source,checked);phase("built")
+    assets=file_check(artifacts,ver,source,checked)
     # Commit only after successful native compile, smoke test, notarization and verification.
     if transaction["phase"] in ("built","applying"):
         base=transaction.get("base");current=head()
@@ -467,7 +493,12 @@ def process(path):
         log(f"Publish verified release assets for {tag}")
         url=publish_release(tag,ver,source,assets)
         for asset in assets:
-            dest=DIST/asset.name
+            # Fixed-name Sparkle assets are archived by version; DMG and checksum
+            # keep their historical local paths for existing workflows.
+            folder=DIST if asset.name in {assets[0].name,assets[1].name} else DIST/tag
+            need(not folder.is_symlink(),"Unsafe local distribution path")
+            folder.mkdir(parents=True,exist_ok=True)
+            dest=folder/asset.name
             if dest.exists():need(digest(dest)==digest(asset),f"Local dist asset conflicts: {dest}")
             else:
                 temp=dest.with_name("."+dest.name+".partial")

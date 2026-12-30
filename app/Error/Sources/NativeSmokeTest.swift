@@ -11,6 +11,15 @@ enum NativeSmokeTest {
         defer {try? FileManager.default.removeItem(at:folder)}
         do {
             try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+#if ERROR_SPARKLE
+            guard let key = Bundle.main.object(forInfoDictionaryKey:"SUPublicEDKey") as? String,
+                  Data(base64Encoded:key)?.count == 32,
+                  Bundle.main.object(forInfoDictionaryKey:"SURequireSignedFeed") as? Bool == true,
+                  Bundle.main.object(forInfoDictionaryKey:"SUVerifyUpdateBeforeExtraction") as? Bool == true,
+                  Bundle.main.object(forInfoDictionaryKey:"SUFeedURL") as? String == "https://github.com/sylwesterdigital/error-music-visualizer/releases/latest/download/appcast.xml" else {
+                throw NSError(domain:"ErrorSmoke",code:7,userInfo:[NSLocalizedDescriptionKey:"Sparkle trust configuration missing"])
+            }
+#endif
             // Verify requested codec/container combinations and the bitrate
             // model without requiring optional hardware encoders.
             let avc=ExportEncoding(codec:.h264,quality:.balanced,customMbps:16)

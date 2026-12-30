@@ -1,6 +1,23 @@
-# Error 0.1.2
+# Error 0.1.4
 
-Native macOS release based on the v34 live Metal visualizer prototype.
+Native macOS release with in-app software updates.
+
+## Release build fix
+
+- Select the universal macOS Sparkle XCFramework slice or standalone framework, even when the release archive contains both.
+- Find the complete signing tool set and print the selected paths; report specific rejected candidates when validation fails.
+- Retain the pinned official Sparkle version, checksum validation and existing Keychain identity.
+
+## Software updates
+
+- Sparkle 2.11.1 inside the notarized universal application.
+- Error menu: Check for Updates… and automatic update checking toggle.
+- Automatic checks default to every six hours; installation requires user approval.
+- Checks/relaunch are deferred during playback, active input, recording, unsaved project edits and export.
+- EdDSA-signed appcast and update archive, with optional incremental patches on subsequent releases.
+- GitHub Releases hosts all assets; no additional web deployment or user GitHub credentials.
+- Existing application data, presets and projects are retained.
+
 
 ## Studio and video export
 - Studio's Video… action and the live Export video… button open the same native settings dialog.
