@@ -1,6 +1,12 @@
-# Error 0.1.9
+# Error 0.1.10
 
-Fixes the Swift compiler error in the native PNG smoke test reported in 0.1.8. The snapshot and export code paths are unchanged.
+## Output quality
+- Render directly into the Metal drawable; snapshot caching is a same-size GPU copy of the completed frame, after rendering.
+- Explicitly track actual backing pixels across Retina and non-Retina displays, resizing and fullscreen. Display the last rendered pixel dimensions in Live UI.
+- Pixelation at its minimum is a true bypass even with full bass reactivity. Deliberate pixelation, halftone and post FX are retained; existing projects with the minimum pixelation value no longer receive unintended bass-driven pixelation.
+- Native smoke test checks exact rendered pixels with the pixelation bypass and an intentionally pixelated render. Display-specific visual verification requires macOS.
+
+Includes the 0.1.9 Swift compiler correction for the native PNG smoke test.
 
 One-click PNG snapshots from the Metal output.
 

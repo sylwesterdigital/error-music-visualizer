@@ -17,16 +17,34 @@ class SnapshotTests(unittest.TestCase):
         self.assertRegex(project,r"path = Sources;[^\n]*"+source)
     def test_native_reads_final_metal_composite(self):
         self.assertIn("view.framebufferOnly=false",MAIN)
-        self.assertIn("output=native ?? drawable.texture",MAIN)
+        self.assertIn("let output=drawable.texture",MAIN)
         self.assertIn("latestSnapshotTexture=native",MAIN)
-        self.assertIn("to:drawable.texture",MAIN)
+        self.assertIn("blit.copy(from:output",MAIN)
+        self.assertIn("to:native,destinationSlice",MAIN)
         self.assertIn("guard let native=latestSnapshotTexture",MAIN)
         self.assertIn("texture=native",MAIN)
         self.assertIn("SnapshotReadback(device:device,command:command,texture:texture)",MAIN)
         self.assertNotIn("cacheDisplayInRect",SNAP)
+    def test_output_tracks_backing_resolution(self):
+        view=MAIN.split("final class InteractiveView: MTKView",1)[1].split("struct GeometrySettings",1)[0]
+        self.assertIn("convertToBacking(bounds).size",view)
+        self.assertIn("if drawableSize != target {drawableSize=target}",view)
+        for callback in ("setFrameSize","viewDidMoveToWindow","viewDidChangeBackingProperties","layout"):
+            body=view.split("override func "+callback+"(",1)[1].split("override func",1)[0]
+            self.assertIn("syncDrawableToBacking()",body)
+        self.assertIn("view.autoResizeDrawable=false",MAIN)
+        draw=MAIN.split("func draw(in view: MTKView)",1)[1].split("buffer.present(drawable)",1)[0]
+        self.assertIn("frameRenderer.encode(buffer,output:output",draw)
+        self.assertIn("let output=drawable.texture",draw)
+        self.assertLess(draw.index("frameRenderer.encode(buffer"),draw.index("blit.copy(from:output"))
+        self.assertIn("sourceSize:MTLSize(width:output.width,height:output.height,depth:1)",draw)
+    def test_pixelation_is_neutral_at_minimum_even_with_audio(self):
+        self.assertIn("} else if (u.pixelation>1.01) {",MAIN)
+        self.assertIn("float pix=u.pixelation*(1.0+reactive*bass*3.0)",MAIN)
+        self.assertIn("cleanPixels==bassPixels,cleanPixels != coarsePixels",NATIVE)
     def test_custom_uses_same_frozen_scene_and_isolated_renderer(self):
         self.assertIn("latestSnapshotScene=SnapshotScene(params:params,liquid:liquid,packed:packed,geometry:geom,camera:camera",MAIN)
-        snippet=MAIN.split("func makeSnapshot(custom:",1)[1].split("private func previewTarget",1)[0]
+        snippet=MAIN.split("func makeSnapshot(custom:",1)[1].split("private func snapshotTarget",1)[0]
         self.assertIn("frameLock.lock()",snippet)
         self.assertIn("let still=FrameRenderer(device:device,pipelines:pipelines)",snippet)
         self.assertIn("frame.encode(command,output:target,renderer:still)",snippet)

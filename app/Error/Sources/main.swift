@@ -468,12 +468,12 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],constant Params &u [[buff
         halftoneLocal=float2(fract(gridPosition.x-offset),fract(gridPosition.y))-0.5;
         sampledUV=float2(halftoneCell.x+0.5+offset,halftoneCell.y+0.5)
                  *halftonePitch/float2(u.aspect*720.0,720.0);
-    } else {
-        float pix=max(1.0,u.pixelation*(1.0+reactive*bass*3.0));
-        if (pix>1.01) {
-            float2 grid=max(float2(1.0),float2(u.aspect*720.0,720.0)/pix);
-            sampledUV=(floor(in.uv*grid)+0.5)/grid;
-        }
+    } else if (u.pixelation>1.01) {
+        // Pixelation=1 is a true bypass, including when audio reactivity is on.
+        // Keep the existing audio-driven pitch for deliberately pixelated scenes.
+        float pix=u.pixelation*(1.0+reactive*bass*3.0);
+        float2 grid=max(float2(1.0),float2(u.aspect*720.0,720.0)/pix);
+        sampledUV=(floor(in.uv*grid)+0.5)/grid;
     }
     float2 p=(sampledUV-0.5)*2; p.x*=u.aspect;
     float t=u.time*u.speed;
@@ -697,6 +697,33 @@ final class InteractiveView: MTKView {
     var pointerActive: Float = 0
     var pressed: Float = 0
     private var tracking: NSTrackingArea?
+    // NSView bounds are in points, not physical backing pixels. In particular,
+    // a Retina window and an external non-Retina window need different sizes.
+    // Explicitly follow the backing conversion so AppKit never stretches a
+    // point-sized drawable, including when dragging between displays.
+    private func syncDrawableToBacking() {
+        guard window != nil else {return}
+        let pixels=convertToBacking(bounds).size
+        guard pixels.width.isFinite,pixels.height.isFinite,pixels.width>=1,pixels.height>=1 else {return}
+        let target=CGSize(width:pixels.width.rounded(),height:pixels.height.rounded())
+        if drawableSize != target {drawableSize=target}
+    }
+    override func setFrameSize(_ newSize:NSSize) {
+        super.setFrameSize(newSize)
+        syncDrawableToBacking()
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncDrawableToBacking()
+    }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        syncDrawableToBacking()
+    }
+    override func layout() {
+        super.layout()
+        syncDrawableToBacking()
+    }
     override func updateTrackingAreas() {
         if let tracking = tracking { removeTrackingArea(tracking) }
         tracking = NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
@@ -1611,7 +1638,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     let pipelines: FramePipelines
     let frameRenderer: FrameRenderer
     private let frameLock=NSLock()
-    private var presentationTarget:MTLTexture?
+    private var snapshotCache:MTLTexture?
     private var latestSnapshotTexture:MTLTexture?
     private var latestSnapshotScene:SnapshotScene?
     let capture: CaptureSource
@@ -1783,12 +1810,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         command.commit()
         return snapshot
     }
-    private func previewTarget(for texture:MTLTexture)->MTLTexture? {
-        if let old=presentationTarget,old.width==texture.width,old.height==texture.height,old.pixelFormat==texture.pixelFormat {return old}
+    private func snapshotTarget(for texture:MTLTexture)->MTLTexture? {
+        if let old=snapshotCache,old.width==texture.width,old.height==texture.height,old.pixelFormat==texture.pixelFormat {return old}
         let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:texture.pixelFormat,width:texture.width,height:texture.height,mipmapped:false)
-        d.storageMode = .private;d.usage = .renderTarget
-        presentationTarget=queue.device.makeTexture(descriptor:d)
-        return presentationTarget
+        d.storageMode = .private;d.usage = .shaderRead
+        snapshotCache=queue.device.makeTexture(descriptor:d)
+        return snapshotCache
     }
     func draw(in view: MTKView) {
         frameLock.lock();defer {frameLock.unlock()}
@@ -1815,19 +1842,21 @@ final class Renderer: NSObject, MTKViewDelegate {
         let geom=automation?.geometry ?? geometry
         let fx=automation?.fx ?? postFX
         let camera=visualSourceFrame(automation:automation)
-        let native=previewTarget(for:drawable.texture)
-        let output=native ?? drawable.texture
+        // Render to the actual full-resolution drawable, as in 0.1.7.
+        // The PNG cache is a one-way, same-size GPU copy of the finished image;
+        // it cannot affect the pixels presented on screen.
+        let output=drawable.texture
         params.aspect=Float(output.width)/Float(output.height)
         guard frameRenderer.encode(buffer,output:output,params:params,liquid:liquid,
                                    packed:packed,geometry:geom,camera:camera,postFX:fx) else {return}
-        if let native=native {
-            guard let blit=buffer.makeBlitCommandEncoder() else {return}
-            blit.copy(from:native,sourceSlice:0,sourceLevel:0,sourceOrigin:MTLOrigin(x:0,y:0,z:0),
-                      sourceSize:MTLSize(width:native.width,height:native.height,depth:1),
-                      to:drawable.texture,destinationSlice:0,destinationLevel:0,destinationOrigin:MTLOrigin(x:0,y:0,z:0))
+        latestSnapshotTexture=nil
+        if let native=snapshotTarget(for:output),let blit=buffer.makeBlitCommandEncoder() {
+            blit.copy(from:output,sourceSlice:0,sourceLevel:0,sourceOrigin:MTLOrigin(x:0,y:0,z:0),
+                      sourceSize:MTLSize(width:output.width,height:output.height,depth:1),
+                      to:native,destinationSlice:0,destinationLevel:0,destinationOrigin:MTLOrigin(x:0,y:0,z:0))
             blit.endEncoding()
+            latestSnapshotTexture=native
         }
-        latestSnapshotTexture=native
         latestSnapshotScene=SnapshotScene(params:params,liquid:liquid,packed:packed,geometry:geom,camera:camera,
                                           postFX:fx,history:frameRenderer.lastInputHistory,
                                           size:SnapshotSize(width:output.width,height:output.height))
@@ -2459,7 +2488,8 @@ private final class LiveConsole:NSView {
         refreshExportActivity()
         let mode=max(0,min(c.effects.count-1,c.effectPopup.indexOfSelectedItem))
         let recordingStatus=c.recorder.armed ? "  /  REC ARMED" : (c.recorder.running ? "  /  PLAYBACK" : "")
-        let text=c.effects[mode]+"  /  "+(["PROCEDURAL","VIDEO","CAMERA"][max(0,min(2,c.renderer.visualKind))])+(c.exporting ? "  /  EXPORTING" : recordingStatus)
+        let dimensions=c.renderer.snapshotSize.map{"  /  "+$0.description} ?? ""
+        let text=c.effects[mode]+"  /  "+(["PROCEDURAL","VIDEO","CAMERA"][max(0,min(2,c.renderer.visualKind))])+dimensions+(c.exporting ? "  /  EXPORTING" : recordingStatus)
         let visibleStatus=c.snapshotNotice ?? text
         if status.stringValue != visibleStatus {status.stringValue=visibleStatus}
         status.toolTip=visibleStatus
@@ -3113,7 +3143,8 @@ final class Controls: NSObject {
         snapshotBusy || ProcessInfo.processInfo.systemUptime<snapshotNoticeUntil ? snapshotStatus.stringValue : nil
     }
     var snapshotDescription:String {
-        let size=snapshotPreferences.outputSize ? "Output pixels" : snapshotPreferences.custom.description
+        let output=renderer.snapshotSize.map{"Output "+$0.description} ?? "Output pixels"
+        let size=snapshotPreferences.outputSize ? output : snapshotPreferences.custom.description
         let folder=snapshotPreferences.rememberFolder ? (snapshotPreferences.folder?.lastPathComponent ?? "Ask for folder") : "Ask each time"
         return size+" · "+folder
     }
@@ -5759,8 +5790,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let view=InteractiveView(frame:window.contentView!.bounds,device:device)
         view.autoresizingMask=[.width,.height]
         view.colorPixelFormat = .bgra8Unorm
-        // Blit the retained final composite to the drawable; this does not read
-        // back pixels to the CPU until the user explicitly captures a PNG.
+        // InteractiveView follows backing pixels on every resize/display change.
+        // Allow a GPU-only copy FROM the completed drawable for lossless PNG.
+        view.autoResizeDrawable=false
         view.framebufferOnly=false
         view.preferredFramesPerSecond=60
         view.isPaused=false

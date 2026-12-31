@@ -78,6 +78,32 @@ enum NativeSmokeTest {
                 guard let texture=device.makeTexture(descriptor:d) else {throw SnapshotError.allocation}
                 return texture
             }
+            // At the minimum pixelation setting the bass band alone must not
+            // change even one rendered pixel. Explicit pixelation still works.
+            // Width 128 makes the readback stride exact (no padding to compare).
+            func pixelationProbe(_ settings:Params)throws->Data {
+                let probeTarget=try target(128,96)
+                let probeRenderer=FrameRenderer(device:device,pipelines:pipelines)
+                guard let probeCommand=snapshotQueue.makeCommandBuffer(),
+                      probeRenderer.encode(probeCommand,output:probeTarget,params:settings,
+                                           liquid:LiquidSettings(),packed:packed,geometry:GeometrySettings(),camera:nil) else {
+                    throw SnapshotError.encoding
+                }
+                let probeReadback=try SnapshotReadback(device:device,command:probeCommand,texture:probeTarget)
+                probeCommand.commit();probeCommand.waitUntilCompleted()
+                guard probeCommand.status == .completed else {throw SnapshotError.encoding}
+                return Data(bytes:probeReadback.buffer.contents(),count:probeReadback.bytesPerRow*probeReadback.size.height)
+            }
+            var cleanProbe=params;cleanProbe.aspect=128.0/96.0;cleanProbe.time=1
+            let cleanPixels=try pixelationProbe(cleanProbe)
+            var bassProbe=cleanProbe;bassProbe.audioReactive=1;bassProbe.audioBass=1
+            let bassPixels=try pixelationProbe(bassProbe)
+            bassProbe.pixelation=24
+            let coarsePixels=try pixelationProbe(bassProbe)
+            guard cleanPixels==bassPixels,cleanPixels != coarsePixels else {
+                throw NSError(domain:"ErrorSmoke",code:12,userInfo:[NSLocalizedDescriptionKey:"Pixelation bypass or explicit pixelation failed"])
+            }
+            print("PASS: Pixelation bypass with audio and intentional pixelation")
             let small=try target(64,32)
             var frozen=params;frozen.aspect=2
             for i in 0..<2 {

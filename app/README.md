@@ -24,7 +24,7 @@ Prerequisites: full Xcode with its command-line tools selected, Python 3.10+, Gi
 
    If GitHub CLI is not authenticated on this Mac, run `gh auth login --hostname github.com` and authenticate locally. Your SSH agent/account must also be able to push to origin.
 
-3. Put **ERROR_MUSIC_VISUALIZER_RELEASE_v0.1.9.zip** into the repository's `updates/` folder (created by configure). Start:
+3. Put **ERROR_MUSIC_VISUALIZER_RELEASE_v0.1.10.zip** into the repository's `updates/` folder (created by configure). Start:
 
    ```zsh
    ./watch-updates.sh
@@ -36,7 +36,7 @@ The watcher won't build on Ubuntu. It performs no web deployment or SSH to the U
 
 ## Upgrading the release watcher from 1.0.0
 
-Stop the old watcher and replace the root script with the standalone watcher 1.1.0 supplied with the 0.1.9 ZIP. Keep your existing .error-release directory and signing/notary configuration. The script in the root must match the script in the incoming ZIP. If an older failed ZIP is still in updates, resolve or move it out of the queue before adding the new release. Start the updated watcher with:
+Stop the old watcher and replace the root script with the standalone watcher 1.1.0 supplied with the 0.1.10 ZIP. Keep your existing .error-release directory and signing/notary configuration. The script in the root must match the script in the incoming ZIP. If an older failed ZIP is still in updates, resolve or move it out of the queue before adding the new release. Start the updated watcher with:
 
 ```zsh
 chmod +x watch-updates.sh
@@ -115,4 +115,4 @@ The generated manifest records all source checksums and executable paths. The ve
 
 ## Distribution status
 
-Version 0.1.9 fixes the native snapshot smoke test's duplicate Swift binding and includes lossless PNG snapshots while retaining single-movie export for linked soundtracks, destination storage estimates, detached controls, music-synchronized visual sources and Sparkle distribution. The first real upgrade requires a subsequent published release. ZIP validation, shell syntax and isolated Git source transaction tests can be run without macOS. Native Xcode compilation, Metal execution, Developer ID signing, Gatekeeper and actual GitHub publishing require your Mac and account; the watcher will not publish if these validations fail.
+Version 0.1.10 renders directly at display backing resolution, bypasses unrequested bass-driven pixelation and includes lossless PNG snapshots while retaining single-movie export for linked soundtracks, destination storage estimates, detached controls, music-synchronized visual sources and Sparkle distribution. The first real upgrade requires a subsequent published release. ZIP validation, shell syntax and isolated Git source transaction tests can be run without macOS. Native Xcode compilation, Metal execution, Developer ID signing, Gatekeeper and actual GitHub publishing require your Mac and account; the watcher will not publish if these validations fail.
