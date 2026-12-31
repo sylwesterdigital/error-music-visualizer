@@ -1,6 +1,16 @@
-# Error 0.1.7
+# Error 0.1.9
 
-Lower disk usage for music visualizer exports.
+Fixes the Swift compiler error in the native PNG smoke test reported in 0.1.8. The snapshot and export code paths are unchanged.
+
+One-click PNG snapshots from the Metal output.
+
+## Snapshot
+- Capture menu and ⌘⇧S shortcut, Snapshot button in attached output controls, PNG button in detached Live UI and a Snapshot card on Export.
+- First-use folder picker; remembered destination can be disabled or changed through Snapshot Settings (⌘⌥S).
+- Exact output pixel size or newly rendered custom dimensions (1–8192 px per side), including landscape, portrait, square and 8K presets.
+- Native snapshot reads the last composite without UI. Custom render preserves shader state, audio bands, camera/video frame, pointer and liquid state, and prior-frame feedback history; custom aspect ratio and pixel-based effects can alter composition.
+- Lossless opaque sRGB PNG, unique dated filename, non-overwriting staged save and background encoding. Existing video export and presets are preserved.
+- Native smoke test verifies real PNG channel order and odd-size custom Metal rendering with feedback. Actual display and performance testing remain Mac-specific.
 
 ## Disk-efficient video export
 - Linked soundtracks are prepared as a small AAC file and appended to the same native writer as rendered video. No full-size video-only copy is created and no second video mux is needed.

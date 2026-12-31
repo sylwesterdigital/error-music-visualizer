@@ -24,7 +24,7 @@ Prerequisites: full Xcode with its command-line tools selected, Python 3.10+, Gi
 
    If GitHub CLI is not authenticated on this Mac, run `gh auth login --hostname github.com` and authenticate locally. Your SSH agent/account must also be able to push to origin.
 
-3. Put **ERROR_MUSIC_VISUALIZER_RELEASE_v0.1.7.zip** into the repository's `updates/` folder (created by configure). Start:
+3. Put **ERROR_MUSIC_VISUALIZER_RELEASE_v0.1.9.zip** into the repository's `updates/` folder (created by configure). Start:
 
    ```zsh
    ./watch-updates.sh
@@ -36,7 +36,7 @@ The watcher won't build on Ubuntu. It performs no web deployment or SSH to the U
 
 ## Upgrading the release watcher from 1.0.0
 
-Stop the old watcher and replace the root script with the standalone watcher 1.1.0 supplied with the 0.1.7 ZIP. Keep your existing .error-release directory and signing/notary configuration. The script in the root must match the script in the incoming ZIP. If an older failed ZIP is still in updates, resolve or move it out of the queue before adding the new release. Start the updated watcher with:
+Stop the old watcher and replace the root script with the standalone watcher 1.1.0 supplied with the 0.1.9 ZIP. Keep your existing .error-release directory and signing/notary configuration. The script in the root must match the script in the incoming ZIP. If an older failed ZIP is still in updates, resolve or move it out of the queue before adding the new release. Start the updated watcher with:
 
 ```zsh
 chmod +x watch-updates.sh
@@ -49,7 +49,7 @@ The distribution build embeds the official pinned Sparkle 2.11.1 universal frame
 
 The public appcast lives at https://github.com/sylwesterdigital/error-music-visualizer/releases/latest/download/appcast.xml. This requires public releases; the watcher refuses a private repository rather than changing its visibility or embedding GitHub credentials. Every Sparkle-enabled release uploads an immutable versioned update ZIP, a signed appcast with embedded notes, public signing metadata and eligible delta archives along with the DMG and checksum. From the second Sparkle release onward, the exact preceding published ZIP is retrieved and verified for delta generation. Sparkle can fall back to a full update when no suitable delta exists. The feed is verified by Sparkle's signing tool before publication and checked at the public latest URL after publication. Do not manually edit or overwrite a signed feed or publish an unrelated release as latest.
 
-Install the 0.1.7 DMG once to make the updater available. Thereafter use Error → Check for Updates… or automatic checks (six-hour default). Install/relaunch requires approval and is postponed while the app is busy. Keep a saved project before installing updates. Debug and ad-hoc development builds intentionally omit Sparkle.
+Install the notarized DMG once to make the updater available (versions 0.1.3 and later include Sparkle, starting with the successfully published 0.1.4 build). Thereafter use Error → Check for Updates… or automatic checks (six-hour default). Install/relaunch requires approval and is postponed while the app is busy. Keep a saved project before installing updates. Debug and ad-hoc development builds intentionally omit Sparkle.
 
 See [Sparkle distribution and signing](https://sparkle-project.org/documentation/) and [publishing updates](https://sparkle-project.org/documentation/publishing/).
 
@@ -81,6 +81,12 @@ Start camera, select Webcam / takes, arm and play the loaded music to capture a 
 
 Movie decoding uses AVAssetReader with a latest-request worker for preview and a separate timestamp-driven reader for offline export. Rotated movie tracks use a video composition. The Mac-native release smoke test renders a tiny synthetic video, decodes it, creates a raw camera take without hardware or permission, round-trips project JSON, and exports a project with the source switches and linked soundtrack. Real camera capture, performance and the camera device UI require validation on a Mac.
 
+## PNG snapshots
+
+Press **⌘⇧S** from any Error window, or click **Snapshot** in the attached output controls / **PNG** in the detached Live UI header. The Capture menu and the Export page expose Snapshot Settings (⌘⌥S). Choose the current output's actual pixel dimensions, a resolution preset (including portrait, square and 8K), or enter exact width and height from 1 to 8192 px. First capture prompts for a destination; keep Remember Folder enabled for subsequent one-click saves, or disable it to ask every time. A date/time, dimensions and unique suffix identify each PNG.
+
+The native-size option reads the retained final Metal composite, not a macOS window screenshot. Custom size evaluates the last frame's frozen time, transition, source texture, liquid state, audio bands and FX in a separate renderer at the selected resolution. No bitmap enlargement, UI chrome, audio timeline movement, or preset mutation. When a feedback effect is active, the existing prior-frame history is sampled at the new size; raster input resolution and pixel-based settings still affect appearance, and a different aspect ratio changes the composition. PNGs are opaque sRGB and use lossless encoding. Only one capture is saved at a time; snapshots are disabled during video export. The preview uses a retained GPU presentation texture and one GPU copy to the drawable (no per-frame CPU capture). Large images and history effects depend on available GPU memory.
+
 ## Xcode and development builds
 
 Open `app/Error.xcodeproj`, choose the shared Error scheme and run. The app is built from Swift/AppKit + MetalKit + AVFoundation; it requires no wrapper script or compiler at runtime. The Info.plist includes the camera and microphone permission purpose strings. Debug uses an ad-hoc signature for local use; releases are Developer ID signed outside Xcode by the release script.
@@ -109,4 +115,4 @@ The generated manifest records all source checksums and executable paths. The ve
 
 ## Distribution status
 
-Version 0.1.7 adds single-movie export for linked soundtracks and destination storage estimates while retaining the detached controls, music-synchronized visual sources and Sparkle distribution pipeline. The first real upgrade requires a subsequent published release. ZIP validation, shell syntax and isolated Git source transaction tests can be run without macOS. Native Xcode compilation, Metal execution, Developer ID signing, Gatekeeper and actual GitHub publishing require your Mac and account; the watcher will not publish if these validations fail.
+Version 0.1.9 fixes the native snapshot smoke test's duplicate Swift binding and includes lossless PNG snapshots while retaining single-movie export for linked soundtracks, destination storage estimates, detached controls, music-synchronized visual sources and Sparkle distribution. The first real upgrade requires a subsequent published release. ZIP validation, shell syntax and isolated Git source transaction tests can be run without macOS. Native Xcode compilation, Metal execution, Developer ID signing, Gatekeeper and actual GitHub publishing require your Mac and account; the watcher will not publish if these validations fail.

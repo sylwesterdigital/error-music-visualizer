@@ -678,10 +678,14 @@ fragment float4 livePostFX(VertexOut in [[stage_in]],
     if(mode==7)v=mix(c,.5+.5*cos(l*25+float3(0,.5,1.0)+t),k);
     if(mode==8)v=mix(c,float3(smoothstep(.08,.22,abs(fract(l*12)-.5))),k);
     if(mode==9){float levels=max(2.0,round(24-22*k));v=round(c*(levels-1))/(levels-1);}
-    if(mode==10)v=mix(c,postSample(history,p),k*step(fract(t*.6+p.y/h),.55));
-    if(mode==11)v=mix(c,postSample(history,sz*.5+(p-sz*.5)*.97),k*.92);
+    float2 hs=float2(history.get_width(),history.get_height());
+    float2 hp=all(hs==sz) ? p : (p+0.5)*hs/sz-0.5;
+    float2 zoomp=sz*.5+(p-sz*.5)*.97;
+    float2 hz=all(hs==sz) ? zoomp : (zoomp+0.5)*hs/sz-0.5;
+    if(mode==10)v=mix(c,postSample(history,hp),k*step(fract(t*.6+p.y/h),.55));
+    if(mode==11)v=mix(c,postSample(history,hz),k*.92);
     if(mode==12){float3 best=c;for(int j=1;j<=16;j++){float3 s=postSample(src,p-float2(float(j)*k*3,0));if(dot(s,float3(.2126,.7152,.0722))>dot(best,float3(.2126,.7152,.0722)))best=s;}v=mix(c,best,k);}
-    if(mode==13)v=mix(c,postSample(history,p),k*.9);
+    if(mode==13)v=mix(c,postSample(history,hp),k*.9);
     // Mode 14 is the final identity/display pass; optional export fade is last.
     return float4(mix(fade.rgb,clamp(v,0.0,1.0),fade.a),1);
 }
@@ -1392,9 +1396,16 @@ final class FrameRenderer {
     private var postA:MTLTexture?
     private var postB:MTLTexture?
     private var postHistory:MTLTexture?
+    // Preview only: two alternating history textures keep the input from the
+    // last displayed frame available for a high-resolution still.
+    private let retainInputHistory:Bool
+    private var historySpare:MTLTexture?
+    private(set) var lastInputHistory:MTLTexture?
     private var historyValid=false
-    func resetHistory() {historyValid=false}
-    init(device: MTLDevice,pipelines: FramePipelines) {self.device=device;self.pipelines=pipelines}
+    func resetHistory() {historyValid=false;lastInputHistory=nil}
+    init(device: MTLDevice,pipelines: FramePipelines,retainInputHistory:Bool=false) {
+        self.device=device;self.pipelines=pipelines;self.retainInputHistory=retainInputHistory
+    }
     private func target(_ old: MTLTexture?,width: Int,height: Int,format: MTLPixelFormat,usage: MTLTextureUsage) -> MTLTexture? {
         if let old=old,old.width==width,old.height==height,old.pixelFormat==format {return old}
         let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:format,width:width,height:height,mipmapped:false)
@@ -1447,10 +1458,11 @@ final class FrameRenderer {
         return true
     }
     func encode(_ command:MTLCommandBuffer,output:MTLTexture,params:Params,liquid:LiquidSettings,packed:[SIMD4<Float>],
-                geometry:GeometrySettings,camera:CameraFrame?,postFX:PostFXSettings=PostFXSettings())->Bool {
+                geometry:GeometrySettings,camera:CameraFrame?,postFX:PostFXSettings=PostFXSettings(),historyOverride:MTLTexture?=nil)->Bool {
         let active=postFX.activeEffects
+        lastInputHistory=nil
         if active.isEmpty {
-            historyValid=false
+            historyValid=false;historySpare=nil
             // No extra allocation or passes when the post rack is bypassed/off.
             return encodeScene(command,output:output,params:params,liquid:liquid,packed:packed,geometry:geometry,camera:camera)
         }
@@ -1465,17 +1477,23 @@ final class FrameRenderer {
         var base=params;base.fadeSeconds=0
         guard encodeScene(command,output:a,params:base,liquid:liquid,packed:packed,geometry:geometry,camera:camera) else {return false}
         var history=pipelines.empty
+        var usedPreviousHistory=false
         if temporal {
             if postHistory?.width != w || postHistory?.height != h || postHistory?.pixelFormat != format {historyValid=false}
             postHistory=target(postHistory,width:w,height:h,format:format,usage:[.renderTarget,.shaderRead])
             guard let previous=postHistory else {return false}
-            history=previous
-            if !historyValid {
-                // First frame after activation/resize: seed from the current
-                // unprocessed scene, just as QBRiQ does on frame zero.
-                guard copyTexture(command,from:a,to:history) else {return false}
+            if let frozen=historyOverride {
+                history=frozen
+                usedPreviousHistory=true
+            } else {
+                history=previous;usedPreviousHistory=historyValid
+                if !historyValid {
+                    // First frame after activation/resize: seed from the current
+                    // unprocessed scene, just as QBRiQ does on frame zero.
+                    guard copyTexture(command,from:a,to:history) else {return false}
+                }
             }
-        } else {historyValid=false}
+        } else {historyValid=false;historySpare=nil}
         var input=a
         for (index,effect) in active.enumerated() {
             let isLast=index==active.count-1
@@ -1491,7 +1509,18 @@ final class FrameRenderer {
             input=dest
         }
         if temporal {
-            guard copyTexture(command,from:input,to:history) else {historyValid=false;return false}
+            if retainInputHistory {
+                historySpare=target(historySpare,width:w,height:h,format:format,usage:[.renderTarget,.shaderRead])
+            }
+            if retainInputHistory,let next=historySpare {
+                guard copyTexture(command,from:input,to:next) else {historyValid=false;return false}
+                // The old input and new output alternate. The previous buffer
+                // is read by a still command before the next preview write.
+                historySpare=postHistory;postHistory=next
+                if usedPreviousHistory {lastInputHistory=history}
+            } else {
+                guard let destination=postHistory,copyTexture(command,from:input,to:destination) else {historyValid=false;return false}
+            }
         }
         if temporal || needsFade {
             var factor:Float=1
@@ -1581,6 +1610,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     let liquidSimulation=LiquidSimulation()
     let pipelines: FramePipelines
     let frameRenderer: FrameRenderer
+    private let frameLock=NSLock()
+    private var presentationTarget:MTLTexture?
+    private var latestSnapshotTexture:MTLTexture?
+    private var latestSnapshotScene:SnapshotScene?
     let capture: CaptureSource
     var cameraEnabled = false
     var visualKind=0 // 0 procedural, 1 linked video, 2 live camera / camera takes
@@ -1619,7 +1652,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         do {
             let p=try FramePipelines(device:device,format:view.colorPixelFormat)
             self.pipelines=p
-            self.frameRenderer=FrameRenderer(device:device,pipelines:p)
+            self.frameRenderer=FrameRenderer(device:device,pipelines:p,retainInputHistory:true)
         } catch {
             fputs("Metal shader error: \(error)\n",stderr)
             let alert=NSAlert()
@@ -1720,7 +1753,45 @@ final class Renderer: NSObject, MTKViewDelegate {
         return nil
     }
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+    var snapshotSize:SnapshotSize? {
+        frameLock.lock();defer {frameLock.unlock()}
+        return latestSnapshotScene?.size
+    }
+    func makeSnapshot(custom:SnapshotSize?) throws->SnapshotReadback {
+        frameLock.lock();defer {frameLock.unlock()}
+        guard let frame=latestSnapshotScene else {throw SnapshotError.unavailable}
+        let size=custom ?? frame.size
+        guard size.valid else {throw SnapshotError.invalidSize}
+        let device=queue.device
+        guard let command=queue.makeCommandBuffer() else {throw SnapshotError.encoding}
+        let texture:MTLTexture
+        if custom==nil {
+            guard let native=latestSnapshotTexture else {throw SnapshotError.allocation}
+            texture=native
+        } else {
+            // Custom render is independent of the preview renderer, liquid
+            // simulation and timeline; it never advances or changes them.
+            let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:size.width,height:size.height,mipmapped:false)
+            d.storageMode = .private;d.usage = .renderTarget
+            guard let target=device.makeTexture(descriptor:d) else {throw SnapshotError.allocation}
+            let still=FrameRenderer(device:device,pipelines:pipelines)
+            guard frame.encode(command,output:target,renderer:still) else {throw SnapshotError.encoding}
+            command.addCompletedHandler {_ in withExtendedLifetime(still) {}}
+            texture=target
+        }
+        let snapshot=try SnapshotReadback(device:device,command:command,texture:texture)
+        command.commit()
+        return snapshot
+    }
+    private func previewTarget(for texture:MTLTexture)->MTLTexture? {
+        if let old=presentationTarget,old.width==texture.width,old.height==texture.height,old.pixelFormat==texture.pixelFormat {return old}
+        let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:texture.pixelFormat,width:texture.width,height:texture.height,mipmapped:false)
+        d.storageMode = .private;d.usage = .renderTarget
+        presentationTarget=queue.device.makeTexture(descriptor:d)
+        return presentationTarget
+    }
     func draw(in view: MTKView) {
+        frameLock.lock();defer {frameLock.unlock()}
         let automation=recordedFrame
         let visualRevision=movieReader.revision
         if let automation=automation,!automation.previewLiveCamera && lastRecordedRevision==recordedRevision &&
@@ -1741,8 +1812,25 @@ final class Renderer: NSObject, MTKViewDelegate {
         liquid.count=liquid.enabled>0.5 ? Float(min(32,max(1,Int(liquid.density*32)))) : 0
         liquidSimulation.advance(to:Double(params.time),settings:liquid)
         let packed=liquidSimulation.state.drops+liquidSimulation.state.trails
-        guard frameRenderer.encode(buffer,output:drawable.texture,params:params,liquid:liquid,
-                                   packed:packed,geometry:automation?.geometry ?? geometry,camera:visualSourceFrame(automation:automation),postFX:automation?.fx ?? postFX) else {return}
+        let geom=automation?.geometry ?? geometry
+        let fx=automation?.fx ?? postFX
+        let camera=visualSourceFrame(automation:automation)
+        let native=previewTarget(for:drawable.texture)
+        let output=native ?? drawable.texture
+        params.aspect=Float(output.width)/Float(output.height)
+        guard frameRenderer.encode(buffer,output:output,params:params,liquid:liquid,
+                                   packed:packed,geometry:geom,camera:camera,postFX:fx) else {return}
+        if let native=native {
+            guard let blit=buffer.makeBlitCommandEncoder() else {return}
+            blit.copy(from:native,sourceSlice:0,sourceLevel:0,sourceOrigin:MTLOrigin(x:0,y:0,z:0),
+                      sourceSize:MTLSize(width:native.width,height:native.height,depth:1),
+                      to:drawable.texture,destinationSlice:0,destinationLevel:0,destinationOrigin:MTLOrigin(x:0,y:0,z:0))
+            blit.endEncoding()
+        }
+        latestSnapshotTexture=native
+        latestSnapshotScene=SnapshotScene(params:params,liquid:liquid,packed:packed,geometry:geom,camera:camera,
+                                          postFX:fx,history:frameRenderer.lastInputHistory,
+                                          size:SnapshotSize(width:output.width,height:output.height))
         buffer.present(drawable)
         buffer.commit()
         if automation != nil {lastRecordedRevision=recordedRevision;lastRecordedSize=view.drawableSize;lastVisualRevision=visualRevision}
@@ -2214,6 +2302,7 @@ private final class LiveConsole:NSView {
     private let attach=LivePadButton("Reattach")
     private let fullscreen=LivePadButton("Full screen")
     private let hide=LivePadButton("Hide UI")
+    private let snapshot=LivePadButton("PNG",titleSize:15)
     private let record=LivePadButton("Recording",tint:NSColor(deviceRed:1,green:0.30,blue:0.35,alpha:1))
     private var xyMode=0
     private let xy=LiveXYSurface(frame:.zero)
@@ -2235,7 +2324,9 @@ private final class LiveConsole:NSView {
         fullscreen.onTap={ [weak controls] _ in controls?.toggleControlFullScreen(nil) }
         hide.onTap={ [weak controls] _ in controls?.toggleUI(nil) }
         record.onTap={ [weak controls] _ in controls?.showRecording(nil) }
-        addSubview(attach);addSubview(fullscreen);addSubview(hide);addSubview(record)
+        snapshot.onTap={ [weak controls] _ in controls?.saveSnapshot(nil) }
+        snapshot.toolTip="Save PNG snapshot (⌘⇧S)"
+        addSubview(attach);addSubview(fullscreen);addSubview(hide);addSubview(record);addSubview(snapshot)
         for (i,name) in ["Perform","Colour","3D / Glass","Inputs","Post FX","Export"].enumerated() {
             let b=LivePadButton(name)
             b.onTap={ [weak self] _ in self?.showPage(i) }
@@ -2271,13 +2362,14 @@ private final class LiveConsole:NSView {
     override func layout() {
         super.layout()
         let w=bounds.width
-        let actions=[record,attach,fullscreen,hide]
-        let bw=min(118,max(72,(w-196)/4))
-        let left=w-22-4*bw-24
+        let actions=[snapshot,record,attach,fullscreen,hide]
+        let count=CGFloat(actions.count)
+        let bw=min(118,max(65,(w-196)/count))
+        let left=w-22-count*bw-(count-1)*8
         header.frame=NSRect(x:22,y:11,width:max(100,left-34),height:34)
         status.frame=NSRect(x:24,y:44,width:max(100,left-36),height:23)
         for (i,b) in actions.enumerated() {
-            b.frame=NSRect(x:w-22-CGFloat(4-i)*bw-CGFloat(3-i)*8,y:18,width:bw,height:46)
+            b.frame=NSRect(x:w-22-CGFloat(actions.count-i)*bw-CGFloat(actions.count-1-i)*8,y:18,width:bw,height:46)
         }
         let activityHeight:CGFloat=exportActivityView.isHidden ? 0 : ExportActivityView.height+8
         if !exportActivityView.isHidden {
@@ -2368,7 +2460,11 @@ private final class LiveConsole:NSView {
         let mode=max(0,min(c.effects.count-1,c.effectPopup.indexOfSelectedItem))
         let recordingStatus=c.recorder.armed ? "  /  REC ARMED" : (c.recorder.running ? "  /  PLAYBACK" : "")
         let text=c.effects[mode]+"  /  "+(["PROCEDURAL","VIDEO","CAMERA"][max(0,min(2,c.renderer.visualKind))])+(c.exporting ? "  /  EXPORTING" : recordingStatus)
-        if status.stringValue != text {status.stringValue=text}
+        let visibleStatus=c.snapshotNotice ?? text
+        if status.stringValue != visibleStatus {status.stringValue=visibleStatus}
+        status.toolTip=visibleStatus
+        snapshot.present(c.snapshotBusy ? "Saving…" : "PNG",enabled:!c.snapshotBusy && !c.exporting)
+        snapshot.toolTip="Save PNG (⌘⇧S) · "+c.snapshotDescription
         fullscreen.present(window?.styleMask.contains(.fullScreen)==true ? "Exit full screen" : "Full screen")
         let timelineTitle=c.timelineIsFloating ? "Timeline" : (recordingDockVisible ? "Timeline −" : "Timeline +")
         record.present(c.recorder.armed ? "● Armed" : timelineTitle,selected:recordingDockVisible || c.recorder.armed || c.floatingTimelineVisible)
@@ -2749,7 +2845,18 @@ private final class LiveConsole:NSView {
         render.row([renderStatus],28)
         render.row([mirroredText(c.audioPathLabel)],25)
         render.row([mirroredText(c.captureStatus)],25)
-        pages.append([output,fade,render])
+        let still=LiveCard("Snapshot")
+        let savePNG=LivePadButton("Save PNG",titleSize:18,prominent:true,onTap:{[weak c] _ in c?.saveSnapshot(nil)})
+        let configurePNG=LivePadButton("Snapshot settings…",onTap:{[weak c] _ in c?.configureSnapshots(nil)})
+        let pngInfo=liveLabel("",14,.medium);pngInfo.textColor=liveMuted
+        refreshers.append {
+            savePNG.present(c.snapshotBusy ? "Saving…" : "Save PNG",enabled:!c.snapshotBusy && !c.exporting)
+            configurePNG.present("Snapshot settings…",enabled:!c.snapshotBusy)
+            pngInfo.stringValue=c.snapshotDescription;pngInfo.toolTip=c.snapshotDescription
+        }
+        still.row([savePNG],66).row([configurePNG],50).row([pngInfo],32)
+        still.row([mirroredText(c.snapshotStatus)],28)
+        pages.append([output,fade,render,still])
     }
 }
 
@@ -2997,6 +3104,81 @@ final class Controls: NSObject {
     var fadeCheckbox = NSButton(checkboxWithTitle:"Fade in from colour",target:nil,action:nil)
     var fadeSecondsField = NSTextField(string:"2.0")
     var fadeColorWell = NSColorWell(frame:.zero)
+    private var snapshotPreferences=SnapshotPreferences.load()
+    private(set) var snapshotBusy=false
+    private var snapshotNoticeUntil:Double=0
+    let snapshotStatus=NSTextField(labelWithString:"Ready to capture")
+    private let snapshotQuickButton=NSButton(title:"Snapshot",target:nil,action:nil)
+    var snapshotNotice:String? {
+        snapshotBusy || ProcessInfo.processInfo.systemUptime<snapshotNoticeUntil ? snapshotStatus.stringValue : nil
+    }
+    var snapshotDescription:String {
+        let size=snapshotPreferences.outputSize ? "Output pixels" : snapshotPreferences.custom.description
+        let folder=snapshotPreferences.rememberFolder ? (snapshotPreferences.folder?.lastPathComponent ?? "Ask for folder") : "Ask each time"
+        return size+" · "+folder
+    }
+    private func snapshotFeedback(_ message:String) {
+        snapshotStatus.stringValue=message; snapshotNoticeUntil=ProcessInfo.processInfo.systemUptime+5
+        let saved=message.hasPrefix("Saved PNG")
+        snapshotQuickButton.title=snapshotBusy ? "Saving…" : (saved ? "Saved PNG" : "Snapshot")
+        if saved {
+            let until=snapshotNoticeUntil
+            DispatchQueue.main.asyncAfter(deadline:.now()+2) { [weak self] in
+                guard let self=self,self.snapshotNoticeUntil==until,!self.snapshotBusy else {return}
+                self.snapshotQuickButton.title="Snapshot"
+            }
+        }
+        snapshotQuickButton.isEnabled = !snapshotBusy && !exporting
+        snapshotQuickButton.toolTip=message
+    }
+    @objc func configureSnapshots(_ sender:Any?) {
+        guard !snapshotBusy else {return}
+        let dialog=SnapshotSettingsDialog(preferences:snapshotPreferences,output:renderer.snapshotSize)
+        if let settings=dialog.run() {
+            snapshotPreferences=settings;settings.store()
+            snapshotFeedback("Snapshot settings saved")
+        }
+    }
+    @objc func saveSnapshot(_ sender:Any?) {
+        guard !snapshotBusy,!exporting else {NSSound.beep();return}
+        snapshotBusy=true
+        snapshotFeedback("Capturing PNG…")
+        // Capture first, before the folder picker or any other modal UI can
+        // move the performance clock or alter the visible input frame.
+        let capturedAt=Date()
+        let capture:SnapshotReadback
+        do {capture=try renderer.makeSnapshot(custom:snapshotPreferences.outputSize ? nil : snapshotPreferences.custom)}
+        catch {
+            snapshotBusy=false;snapshotFeedback("Snapshot failed")
+            let alert=NSAlert();alert.messageText="Snapshot unavailable";alert.informativeText=error.localizedDescription;alert.runModal();return
+        }
+        var folder=snapshotPreferences.rememberFolder ? snapshotPreferences.folder : nil
+        if folder.map({SnapshotPreferences.usable($0)}) != true {
+            folder=SnapshotPreferences.chooseFolder(current:folder)
+        }
+        guard let destinationFolder=folder else {snapshotBusy=false;snapshotFeedback("Snapshot cancelled");return}
+        if snapshotPreferences.rememberFolder {
+            snapshotPreferences.folder=destinationFolder;snapshotPreferences.store()
+        }
+        let url=SnapshotReadback.destination(in:destinationFolder,size:capture.size,date:capturedAt)
+        snapshotFeedback("Saving PNG · "+capture.size.description)
+        DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+            let failure:String?
+            do {try capture.save(to:url);failure=nil}
+            catch {failure=error.localizedDescription}
+            DispatchQueue.main.async {
+                guard let self=self else {return}
+                self.snapshotBusy=false
+                if let failure=failure {
+                    self.snapshotFeedback("Snapshot failed")
+                    let alert=NSAlert();alert.messageText="Snapshot failed";alert.informativeText=failure;alert.runModal()
+                } else {
+                    self.snapshotFeedback("Saved PNG · "+capture.size.description)
+                    self.snapshotStatus.toolTip=url.path
+                }
+            }
+        }
+    }
     var exportButton = NSButton()
     var exportStatus = NSTextField(labelWithString: "")
     var exporting = false
@@ -3184,7 +3366,7 @@ final class Controls: NSObject {
         }
         detachedMode=false
         scroll.isHidden=false
-        visibilityButton.isHidden=false;detachButton.isHidden=false
+        visibilityButton.isHidden=false;detachButton.isHidden=false;snapshotQuickButton.isHidden=false
         host.window?.title="Error — \(ApplicationIdentity.version)"
         host.window?.makeKeyAndOrderFront(nil)
     }
@@ -3198,7 +3380,7 @@ final class Controls: NSObject {
             detachedMode=true
             // No scroll view, buttons or input hit targets are visible in the output.
             scroll.isHidden=true
-            visibilityButton.isHidden=true;detachButton.isHidden=true
+            visibilityButton.isHidden=true;detachButton.isHidden=true;snapshotQuickButton.isHidden=true
             if let view=host as? InteractiveView {view.pointerActive=0;view.pressed=0}
             host.window?.title="Error — \(ApplicationIdentity.version) · Output"
             positionControlWindow(win)
@@ -3218,7 +3400,7 @@ final class Controls: NSObject {
         if !scroll.isHidden {_=host.window?.makeFirstResponder(host)}
         scroll.isHidden.toggle()
         visibilityButton.isHidden=scroll.isHidden
-        detachButton.isHidden=scroll.isHidden
+        detachButton.isHidden=scroll.isHidden;snapshotQuickButton.isHidden=scroll.isHidden
     }
 
     init(renderer: Renderer, host: NSView, device: MTLDevice) {
@@ -3258,6 +3440,12 @@ final class Controls: NSObject {
         detachButton.target=self
         detachButton.action=#selector(toggleDetached(_:))
         host.addSubview(detachButton)
+        snapshotQuickButton.frame=NSRect(x:max(0,host.bounds.width-336),y:max(0,host.bounds.height-36),width:100,height:28)
+        snapshotQuickButton.autoresizingMask=[.minXMargin,.minYMargin]
+        snapshotQuickButton.bezelStyle = .rounded
+        snapshotQuickButton.target=self;snapshotQuickButton.action=#selector(saveSnapshot(_:))
+        snapshotQuickButton.toolTip="Save PNG snapshot (⌘⇧S)"
+        host.addSubview(snapshotQuickButton)
         let record=NSButton(title:"Live Recording…",target:self,action:#selector(showRecording(_:)))
         record.frame=NSRect(x:20,y:865,width:270,height:33)
         record.bezelStyle = .rounded;panel.addSubview(record)
@@ -4167,7 +4355,7 @@ final class Controls: NSObject {
         resolutionPopup.selectItem(at:sizes.firstIndex(where:{$0.0==w && $0.1==h}).map{$0+1} ?? 6)
     }
     @objc func exportVideo(_ sender:NSButton) {
-        guard !exporting else {return}
+        guard !exporting,!snapshotBusy else {return}
         guard !capturePending else {exportStatus.stringValue="Wait for capture device";return}
         if recorder.active {recorder.pause()}
         let performance=recorder.active ? recorder.project : nil
@@ -4244,6 +4432,7 @@ final class Controls: NSObject {
         defaults.set(request.encoding.customMbps,forKey:"Error.Export.bitrate")
         exportProgress=0
         exporting=true
+        snapshotQuickButton.isEnabled=false
         exportButton.isEnabled=false;audioPlayButton.isEnabled=false
         cameraButton.isEnabled=false;microphoneButton.isEnabled=false
         cameraPopup.isEnabled=false;microphonePopup.isEnabled=false
@@ -4297,6 +4486,7 @@ final class Controls: NSObject {
                                 }
                                 if self.recorder.active {self.recorder.seek(self.recorder.time)}
                                 self.exportButton.isEnabled=true
+                                self.snapshotQuickButton.isEnabled = !self.snapshotBusy
                                 self.updateCaptureControls()
                                 if let error=error {
                                     self.exportStatus.stringValue="Export failed"
@@ -5393,7 +5583,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // Do not let automatic checks interrupt a performance or export.
     fileprivate var updateBusy: Bool {
         guard let c = controls else { return false }
-        return c.exporting || c.recorder.armed || c.recorder.running || c.recorder.dirty ||
+        return c.exporting || c.snapshotBusy || c.recorder.armed || c.recorder.running || c.recorder.dirty ||
             c.audioPlayer?.isPlaying == true || c.renderer.cameraEnabled || c.renderer.microphoneEnabled
     }
     @objc private func toggleAutomaticUpdateChecks(_ sender: NSMenuItem) {
@@ -5455,6 +5645,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let timelineFullScreen=NSMenuItem(title:"Toggle Timeline Full Screen",action:#selector(Controls.toggleTimelineFullScreen(_:)),keyEquivalent:"")
         timelineFullScreen.target=controls
         viewMenu.addItem(timelineFullScreen)
+        let captureItem=NSMenuItem(title:"Capture",action:nil,keyEquivalent:"")
+        menu.addItem(captureItem)
+        let captureMenu=NSMenu(title:"Capture")
+        captureItem.submenu=captureMenu
+        let png=NSMenuItem(title:"Save PNG Snapshot",action:#selector(Controls.saveSnapshot(_:)),keyEquivalent:"s")
+        png.target=controls;png.keyEquivalentModifierMask=[.command,.shift];captureMenu.addItem(png)
+        let pngSettings=NSMenuItem(title:"Snapshot Settings…",action:#selector(Controls.configureSnapshots(_:)),keyEquivalent:"s")
+        pngSettings.target=controls;pngSettings.keyEquivalentModifierMask=[.command,.option];captureMenu.addItem(pngSettings)
         let windowItem=NSMenuItem(title:"Window",action:nil,keyEquivalent:"")
         menu.addItem(windowItem)
         let windowsMenu=NSMenu(title:"Window")
@@ -5521,6 +5719,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             controls.hideDetachedControls()
             return false
         }
+        if controls?.snapshotBusy == true {NSSound.beep();return false}
         if controls?.exporting == true {
             _ = confirmExportClose()
             return false
@@ -5531,6 +5730,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if allowTermination { return .terminateNow }
+        if controls?.snapshotBusy == true {NSSound.beep();return .terminateCancel}
         if controls?.exporting != true,let controls=controls,!controls.recorder.prepareToQuit() {return .terminateCancel}
         return confirmExportClose()
     }
@@ -5559,6 +5759,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let view=InteractiveView(frame:window.contentView!.bounds,device:device)
         view.autoresizingMask=[.width,.height]
         view.colorPixelFormat = .bgra8Unorm
+        // Blit the retained final composite to the drawable; this does not read
+        // back pixels to the CPU until the user explicitly captures a PNG.
+        view.framebufferOnly=false
         view.preferredFramesPerSecond=60
         view.isPaused=false
         view.enableSetNeedsDisplay=false

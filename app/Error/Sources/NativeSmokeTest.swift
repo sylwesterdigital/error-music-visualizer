@@ -48,6 +48,61 @@ enum NativeSmokeTest {
             guard let device=MTLCreateSystemDefaultDevice() else {throw NSError(domain:"ErrorSmoke",code:1,userInfo:[NSLocalizedDescriptionKey:"No Metal device available"])}
             let pipelines=try FramePipelines(device:device,format:.bgra8Unorm)
             let params=Params(time:0,speed:0.1,turbulence:1.4,scale:1.2,aspect:1,mode:8,mouseX:0.5,mouseY:0.5,mouseDown:0,mouseActive:0,nextMode:8,blend:0,fadeSeconds:0,fadeRed:0,fadeGreen:0,fadeBlue:0)
+            // Native snapshot verification: known BGRA values, exact dimensions,
+            // unique filenames, and an independent higher-resolution still.
+            guard let snapshotQueue=device.makeCommandQueue() else {throw SnapshotError.encoding}
+            let known=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:3,height:2,mipmapped:false)
+            known.storageMode = .shared;known.usage = .shaderRead
+            guard let red=device.makeTexture(descriptor:known),let redCommand=snapshotQueue.makeCommandBuffer() else {throw SnapshotError.allocation}
+            let rgbaBytes:[UInt8]=Array(repeating:[0,0,255,255] as [UInt8],count:6).flatMap{$0}
+            rgbaBytes.withUnsafeBytes {raw in
+                red.replace(region:MTLRegionMake2D(0,0,3,2),mipmapLevel:0,withBytes:raw.baseAddress!,bytesPerRow:12)
+            }
+            let redReadback=try SnapshotReadback(device:device,command:redCommand,texture:red)
+            redCommand.commit()
+            let redURL=SnapshotReadback.destination(in:folder,size:redReadback.size)
+            try redReadback.save(to:redURL)
+            guard let redPNG=NSBitmapImageRep(data:try Data(contentsOf:redURL)),redPNG.pixelsWide==3,redPNG.pixelsHigh==2,
+                  let colour=redPNG.colorAt(x:0,y:0)?.usingColorSpace(.deviceRGB),colour.redComponent>0.95,colour.blueComponent<0.05 else {
+                throw NSError(domain:"ErrorSmoke",code:10,userInfo:[NSLocalizedDescriptionKey:"PNG dimensions or BGRA channel order incorrect"])
+            }
+            // Exercise actual temporal history from a preview-sized render and
+            // the independent custom resolution path.
+            let preview=FrameRenderer(device:device,pipelines:pipelines,retainInputHistory:true)
+            let drops=LiquidSimulation()
+            let packed=drops.state.drops+drops.state.trails
+            var fx=PostFXSettings();fx.amounts[11]=0.65
+            func target(_ w:Int,_ h:Int)throws->MTLTexture {
+                let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:w,height:h,mipmapped:false)
+                d.storageMode = .private;d.usage = .renderTarget
+                guard let texture=device.makeTexture(descriptor:d) else {throw SnapshotError.allocation}
+                return texture
+            }
+            let small=try target(64,32)
+            var frozen=params;frozen.aspect=2
+            for i in 0..<2 {
+                frozen.time=Float(i)+0.25
+                guard let command=snapshotQueue.makeCommandBuffer(),
+                      preview.encode(command,output:small,params:frozen,liquid:LiquidSettings(),packed:packed,
+                                     geometry:GeometrySettings(),camera:nil,postFX:fx) else {throw SnapshotError.encoding}
+                command.commit();command.waitUntilCompleted()
+                guard command.status == .completed else {throw SnapshotError.encoding}
+            }
+            guard let history=preview.lastInputHistory else {throw SnapshotError.encoding}
+            let scene=SnapshotScene(params:frozen,liquid:LiquidSettings(),packed:packed,geometry:GeometrySettings(),
+                                    camera:nil,postFX:fx,history:history,size:SnapshotSize(width:64,height:32))
+            let enlarged=try target(127,83)
+            let still=FrameRenderer(device:device,pipelines:pipelines)
+            guard let customCommand=snapshotQueue.makeCommandBuffer(),
+                  scene.encode(customCommand,output:enlarged,renderer:still) else {throw SnapshotError.encoding}
+            let customSnapshot=try SnapshotReadback(device:device,command:customCommand,texture:enlarged)
+            customCommand.commit()
+            let customURL=SnapshotReadback.destination(in:folder,size:customSnapshot.size)
+            try customSnapshot.save(to:customURL)
+            guard let art=NSBitmapImageRep(data:try Data(contentsOf:customURL)),art.pixelsWide==127,art.pixelsHigh==83 else {
+                throw NSError(domain:"ErrorSmoke",code:11,userInfo:[NSLocalizedDescriptionKey:"Custom-size PNG render failed"])
+            }
+            print("PASS: Native PNG channel order, exact dimensions and independent temporal snapshot")
             // A silent PCM fixture tests native audio encoding/mux, not musical content.
             let audioURL=folder.appendingPathComponent("silence.caf")
             do {
